@@ -80,6 +80,7 @@ class QuizEngineServiceTest {
                         directory,
                         attemptRepository,
                         membership,
+                        new QuizAccess(membership),
                         catalog,
                         ENCODER,
                         new QuizEngineMapper(),

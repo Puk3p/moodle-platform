@@ -63,6 +63,8 @@ export class QuestionBankComponent implements OnInit {
 
   selectedFile: File | null = null;
   previewUrl: string | null = null;
+  /** The image the question being edited already has; shown until another one is chosen. */
+  savedImageUrl: string | null = null;
   
   options: OptionDraft[] = [
     { text: '', isCorrect: false },
@@ -224,6 +226,11 @@ export class QuestionBankComponent implements OnInit {
         this.options = [{ text: '', isCorrect: false }, { text: '', isCorrect: false }];
     }
 
+    // A file chosen earlier for another question must not be saved onto this one.
+    this.selectedFile = null;
+    this.savedImageUrl = q.imageUrl ?? null;
+    this.previewUrl = this.savedImageUrl;
+
     if (rawType === 'DRAG_DROP') {
         this.updateDragDropPreview();
     }
@@ -241,6 +248,7 @@ export class QuestionBankComponent implements OnInit {
       tags: ''
     };
     this.selectedFile = null;
+    this.savedImageUrl = null;
     this.previewUrl = null;
     this.options = [{ text: '', isCorrect: false }, { text: '', isCorrect: false }];
     
@@ -264,7 +272,7 @@ export class QuestionBankComponent implements OnInit {
 
   removeFile() {
     this.selectedFile = null;
-    this.previewUrl = null;
+    this.previewUrl = this.savedImageUrl;
   }
 
   get isChoiceQuestion(): boolean {

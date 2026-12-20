@@ -67,9 +67,13 @@
         </div>
 
         <div class="q-content">
-          <div *ngIf="currentQuestion?.imageUrl" class="q-image">
-            <img [src]="currentQuestion.imageUrl" alt="Question Image">
-          </div>
+          <!-- A new element per image: a reused one would go on showing the previous question's
+               picture until this one has loaded. -->
+          <ng-container *ngFor="let image of [currentQuestion.imageUrl]">
+            <div *ngIf="image" class="q-image">
+              <img [src]="image" alt="Question Image">
+            </div>
+          </ng-container>
           <p class="q-text" *ngIf="currentQuestion.type !== 'DRAG_DROP'">{{ currentQuestion?.text }}</p>
         </div>
 

@@ -147,6 +147,9 @@
           </div>
 
           <div class="q-body">
+              <div *ngIf="q.imageUrl" class="q-image">
+                  <img [src]="q.imageUrl" alt="Question Image">
+              </div>
               <p class="q-text" *ngIf="q.type !== 'DRAG_DROP'">{{ getQuestionText(q.text) }}</p>
 
               <div [ngSwitch]="q.type">

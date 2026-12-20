@@ -92,6 +92,16 @@ SELECT s.id, s.category_id, s.text, s.type, s.difficulty, s.usage_count, s.creat
 FROM moodle.questions s
 ON DUPLICATE KEY UPDATE category_id = s.category_id, text = s.text, type = s.type, difficulty = s.difficulty, usage_count = s.usage_count, created_at = s.created_at, image_url = s.image_url;
 
+-- moodle's quiz questions have no image column: find their images as assessment-service's V3 does.
+UPDATE assessment.quiz_questions copy
+JOIN (SELECT SHA2(text, 256) AS text_hash, type, MAX(image_url) AS image_url
+      FROM assessment.questions
+      GROUP BY SHA2(text, 256), type
+      HAVING COUNT(*) = 1) bank
+  ON bank.text_hash = SHA2(copy.text, 256) AND bank.type = copy.type
+SET copy.image_url = bank.image_url
+WHERE bank.image_url IS NOT NULL;
+
 INSERT INTO assessment.question_tags (question_id, tag_id)
 SELECT s.question_id, s.tag_id
 FROM moodle.question_tags s

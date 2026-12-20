@@ -12,9 +12,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -258,9 +260,126 @@ class AssessmentServiceIT {
                 .isEqualTo(6);
     }
 
+    @Test
+    void aQuestionsImageIsOnlyForStaffAndStudentsTakingItsQuiz() throws Exception {
+        long quizId = createQuiz("Picture " + UUID.randomUUID(), false, upload("the cat.png", PNG));
+        String teacher = SERVICES.userToken(TEACHER);
+        String student = SERVICES.userToken(STUDENT);
+
+        // The teacher previews the quiz first, so the address is known before anyone takes it.
+        JsonNode shown = start(quizId, teacher).get("questions").get(0);
+        String image = shown.get("imageUrl").asText();
+        assertThat(image).isEqualTo("/api/quizzes/questions/" + shown.get("id") + "/image");
+
+        HttpResponse<byte[]> preview = getBytes(image, teacher);
+        assertThat(preview.statusCode()).isEqualTo(200);
+        assertThat(preview.body()).isEqualTo(PNG);
+
+        // Being in the course is not enough until the quiz is started; being outside never is.
+        assertImageNotFound(image, student);
+        assertImageNotFound(image, SERVICES.userToken(OUTSIDER));
+        assertThat(getBytes(image, "not-a-token").statusCode()).isEqualTo(401);
+
+        JsonNode attempt = start(quizId, student);
+        assertThat(attempt.get("questions").get(0).get("imageUrl").asText()).isEqualTo(image);
+        HttpResponse<byte[]> seen = getBytes(image, student);
+        assertThat(seen.statusCode()).isEqualTo(200);
+        assertThat(seen.body()).isEqualTo(PNG);
+        assertThat(seen.headers().allValues("Content-Type")).containsExactly("image/png");
+        assertThat(seen.headers().allValues("X-Content-Type-Options")).containsExactly("nosniff");
+        assertThat(seen.headers().allValues("Content-Disposition")).containsExactly("inline");
+        assertThat(seen.headers().allValues("Cache-Control")).containsExactly("no-store, private");
+
+        // Once submitted, the questions are out of the student's reach again.
+        long attemptId = attempt.get("attemptId").asLong();
+        assertThat(
+                        post(
+                                        "/api/quizzes/submit",
+                                        Map.of("attemptId", attemptId, "answers", List.of()),
+                                        student)
+                                .statusCode())
+                .isEqualTo(200);
+        assertImageNotFound(image, student);
+
+        // The teacher grades with the picture in view.
+        JsonNode review =
+                json.readTree(
+                        get("/api/teacher/quizzes/attempts/" + attemptId + "/review", teacher)
+                                .body());
+        assertThat(review.get("questions").get(0).get("imageUrl").asText()).isEqualTo(image);
+    }
+
+    @Test
+    void theQuestionBankShowsItsImagesToStaffOnly() throws Exception {
+        String teacher = SERVICES.userToken(TEACHER);
+        JsonNode question = createQuestion(upload("cat.png", PNG));
+        String image = question.get("imageUrl").asText();
+
+        assertThat(getBytes(image, teacher).body()).isEqualTo(PNG);
+        assertThat(getBytes(image, SERVICES.userToken(STUDENT)).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void missingAndUnshowableImagesAreNotFound() throws Exception {
+        String teacher = SERVICES.userToken(TEACHER);
+        long quizId = createQuiz("Plain " + UUID.randomUUID(), false);
+        JsonNode plain = start(quizId, teacher).get("questions").get(0);
+        assertThat(plain.get("imageUrl").isNull()).isTrue();
+        long questionId = plain.get("id").asLong();
+        String image = "/api/quizzes/questions/" + questionId + "/image";
+
+        assertImageNotFound(image, teacher);
+        assertImageNotFound("/api/quizzes/questions/999999/image", teacher);
+
+        // Rows from before only raster images were accepted, and files lost from storage.
+        for (String stored :
+                List.of("/uploads/gone.png", "/uploads/drawing.svg", "/uploads/../../etc/passwd")) {
+            update("UPDATE quiz_questions SET image_url = ? WHERE id = ?", stored, questionId);
+            assertImageNotFound(image, teacher);
+        }
+
+        // An SVG is refused at the door now, with a reason.
+        HttpResponse<String> refused =
+                multipart(
+                        "/api/question-bank/questions",
+                        questionData("Drawn " + UUID.randomUUID(), createCategory()),
+                        upload("drawing.svg", "<svg/>".getBytes(StandardCharsets.UTF_8)),
+                        teacher);
+        assertThat(refused.statusCode()).isEqualTo(400);
+        assertThat(refused.body()).contains("PNG, JPEG, GIF or WebP");
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
+    private static final byte[] PNG =
+            Base64.getDecoder()
+                    .decode(
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+                                    + "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+
+    private record Upload(String name, byte[] content) {}
+
+    private static Upload upload(String name, byte[] content) {
+        return new Upload(name, content);
+    }
+
+    private JsonNode start(long quizId, String bearer) throws Exception {
+        HttpResponse<String> started = post("/api/quizzes/" + quizId + "/start", Map.of(), bearer);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(200);
+        return json.readTree(started.body());
+    }
+
+    private void assertImageNotFound(String path, String bearer) throws Exception {
+        HttpResponse<String> answer = get(path, bearer);
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(404);
+        assertThat(json.readTree(answer.body()).get("error").asText()).isEqualTo("Image not found");
+    }
+
     private long createQuiz(String title, boolean blockMessaging) throws Exception {
+        return createQuiz(title, blockMessaging, null);
+    }
+
+    private long createCategory() throws Exception {
         String teacher = SERVICES.userToken(TEACHER);
         String category = "Cat " + UUID.randomUUID();
         Map<String, Object> newCategory = new HashMap<>();
@@ -268,15 +387,15 @@ class AssessmentServiceIT {
         newCategory.put("parentId", null);
         assertThat(post("/api/question-bank/categories", newCategory, teacher).statusCode())
                 .isEqualTo(200);
-        long categoryId =
-                find(
-                                json.readTree(get("/api/question-bank/categories", teacher).body()),
-                                "name",
-                                category)
-                        .get("id")
-                        .asLong();
+        return find(
+                        json.readTree(get("/api/question-bank/categories", teacher).body()),
+                        "name",
+                        category)
+                .get("id")
+                .asLong();
+    }
 
-        String text = "2 + 2? " + UUID.randomUUID();
+    private static Map<String, Object> questionData(String text, long categoryId) {
         Map<String, Object> data = new HashMap<>();
         data.put("text", text);
         data.put("type", "SINGLE_CHOICE");
@@ -288,22 +407,33 @@ class AssessmentServiceIT {
                 List.of(
                         Map.of("text", "3", "isCorrect", false),
                         Map.of("text", "4", "isCorrect", true)));
+        return data;
+    }
+
+    /** As the question bank lists it. */
+    private JsonNode createQuestion(Upload image) throws Exception {
+        String teacher = SERVICES.userToken(TEACHER);
+        long categoryId = createCategory();
+        String text = "2 + 2? " + UUID.randomUUID();
         assertThat(
-                        multipartJson("/api/question-bank/questions", "data", data, teacher)
+                        multipart(
+                                        "/api/question-bank/questions",
+                                        questionData(text, categoryId),
+                                        image,
+                                        teacher)
                                 .statusCode())
                 .isEqualTo(200);
-        long questionId =
-                find(
-                                json.readTree(
-                                        get(
-                                                        "/api/question-bank/questions?categoryId="
-                                                                + categoryId,
-                                                        teacher)
-                                                .body()),
-                                "text",
-                                text)
-                        .get("id")
-                        .asLong();
+        return find(
+                json.readTree(
+                        get("/api/question-bank/questions?categoryId=" + categoryId, teacher)
+                                .body()),
+                "text",
+                text);
+    }
+
+    private long createQuiz(String title, boolean blockMessaging, Upload image) throws Exception {
+        String teacher = SERVICES.userToken(TEACHER);
+        long questionId = createQuestion(image).get("id").asLong();
 
         Map<String, Object> quiz = new HashMap<>();
         quiz.put("title", title);
@@ -385,6 +515,18 @@ class AssessmentServiceIT {
         }
     }
 
+    private static void update(String statement, Object... args) throws Exception {
+        try (Connection c =
+                        DriverManager.getConnection(
+                                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+                PreparedStatement ps = c.prepareStatement(statement)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setObject(i + 1, args[i]);
+            }
+            assertThat(ps.executeUpdate()).isEqualTo(1);
+        }
+    }
+
     private static void eventually(Supplier<Boolean> condition) throws InterruptedException {
         Instant deadline = Instant.now().plus(Duration.ofSeconds(20));
         while (Instant.now().isBefore(deadline)) {
@@ -397,11 +539,20 @@ class AssessmentServiceIT {
     }
 
     private HttpResponse<String> get(String path, String bearer) throws Exception {
+        return get(path, bearer, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<byte[]> getBytes(String path, String bearer) throws Exception {
+        return get(path, bearer, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private <T> HttpResponse<T> get(
+            String path, String bearer, HttpResponse.BodyHandler<T> bodyHandler) throws Exception {
         return http.send(
                 HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                         .header("Authorization", "Bearer " + bearer)
                         .build(),
-                HttpResponse.BodyHandlers.ofString());
+                bodyHandler);
     }
 
     private HttpResponse<String> post(String path, Object body, String bearer) throws Exception {
@@ -414,18 +565,28 @@ class AssessmentServiceIT {
                 HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> multipartJson(
-            String path, String part, Object value, String bearer) throws Exception {
+    /** A JSON part named "data" and, unless {@code null}, a file part named "file". */
+    private HttpResponse<String> multipart(String path, Object data, Upload file, String bearer)
+            throws Exception {
         String boundary = "it-" + UUID.randomUUID();
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(
                 ("--"
                                 + boundary
-                                + "\r\nContent-Disposition: form-data; name=\""
-                                + part
-                                + "\"\r\nContent-Type: application/json\r\n\r\n")
+                                + "\r\nContent-Disposition: form-data; name=\"data\""
+                                + "\r\nContent-Type: application/json\r\n\r\n")
                         .getBytes(StandardCharsets.UTF_8));
-        body.write(json.writeValueAsBytes(value));
+        body.write(json.writeValueAsBytes(data));
+        if (file != null) {
+            body.write(
+                    ("\r\n--"
+                                    + boundary
+                                    + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+                                    + file.name()
+                                    + "\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            body.write(file.content());
+        }
         body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
         return http.send(
                 HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))

@@ -16,6 +16,8 @@ Through the gateway (user token, CSRF checked there):
 | `/api/teacher/quizzes/**` | A teacher's quizzes |
 | `/api/question-bank/**` | Categories and questions |
 
+A question's image is stored as `/uploads/{name}`, which nothing serves. Responses carry an `imageUrl` to load it from instead: `GET /api/quizzes/questions/{id}/image` (staff, and students while they are taking that quiz) or `GET /api/question-bank/questions/{id}/image` (staff). PNG, JPEG, GIF and WebP only. A quiz question's image is 404 for everyone else, like one that does not exist.
+
 Internal, for the gateway and other services only (never routed from outside; service token):
 
 | Endpoint | What |

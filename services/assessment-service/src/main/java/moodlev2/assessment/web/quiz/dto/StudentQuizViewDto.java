@@ -11,7 +11,13 @@ public record StudentQuizViewDto(
         // Disclosed to the student up-front, like proctoring: messaging is off until they submit.
         boolean messagingBlocked) {
     public record StudentQuestionDto(
-            Long id, String text, Integer points, String type, List<StudentOptionDto> options) {}
+            Long id,
+            String text,
+            Integer points,
+            String type,
+            List<StudentOptionDto> options,
+            // Root-relative address to load it from; null when the question has no image.
+            String imageUrl) {}
 
     public record StudentOptionDto(Long id, String text) {}
 }

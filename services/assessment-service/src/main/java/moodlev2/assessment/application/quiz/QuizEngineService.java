@@ -27,6 +27,7 @@ import moodlev2.assessment.infrastructure.persistence.entity.QuizQuestionEntity;
 import moodlev2.assessment.infrastructure.persistence.entity.QuizResponseEntity;
 import moodlev2.assessment.shared.ColorUtil;
 import moodlev2.assessment.shared.NotFoundException;
+import moodlev2.assessment.shared.QuestionImages;
 import moodlev2.assessment.shared.SlidingWindowCounter;
 import moodlev2.assessment.web.quiz.dto.OptionReviewDto;
 import moodlev2.assessment.web.quiz.dto.QuestionReviewDto;
@@ -52,6 +53,7 @@ public class QuizEngineService {
     private final DirectoryApi directory;
     private final QuizAttemptRepository quizAttemptRepository;
     private final MembershipApi membership;
+    private final QuizAccess access;
     private final CourseCatalogApi catalog;
     private final PasswordEncoder passwordEncoder;
     private final QuizEngineMapper mapper;
@@ -142,17 +144,12 @@ public class QuizEngineService {
      * exactly like quizzes that do not exist, so ids cannot be probed.
      */
     private void requireStudentMayOpen(QuizEntity quiz, UserSummary student) {
-        if (!quiz.isPublished() || !membership.isMember(quiz.getCourseId(), student)) {
+        if (!access.isVisibleTo(quiz, student)) {
             throw new NotFoundException("Quiz not found");
         }
-        Set<Long> assigned = quiz.getClassIds();
-        if (assigned != null && !assigned.isEmpty()) {
-            Long classId = student.classId();
-            boolean assignedToMe = classId != null && assigned.contains(classId);
-            if (!assignedToMe) {
-                throw new ResponseStatusException(
-                        HttpStatus.FORBIDDEN, "This quiz is not assigned to your class.");
-            }
+        if (!access.isAssignedTo(quiz, student)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN, "This quiz is not assigned to your class.");
         }
     }
 
@@ -592,7 +589,8 @@ public class QuizEngineService {
                 isFullCorrect,
                 studentTextResponse,
                 options,
-                null);
+                null,
+                QuestionImages.ofQuizQuestion(q.getId(), q.getImageUrl()));
     }
 
     @Transactional

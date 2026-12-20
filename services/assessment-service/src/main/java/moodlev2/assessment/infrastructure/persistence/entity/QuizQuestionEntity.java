@@ -32,6 +32,10 @@ public class QuizQuestionEntity {
     @Column(name = "sort_order")
     private Integer sortOrder;
 
+    /** The bank question's image when the quiz was created: "/uploads/{name}", or {@code null}. */
+    @Column(name = "image_url")
+    private String imageUrl;
+
     @OneToMany(mappedBy = "question", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("sortOrder ASC")
     private List<QuizOptionEntity> options = new ArrayList<>();

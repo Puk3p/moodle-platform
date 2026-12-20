@@ -9,7 +9,7 @@ export interface StudentQuestion {
   points: number;
   type: 'SINGLE_CHOICE' | 'MCQ_SINGLE' | 'TRUE_FALSE' | 'CODE' | 'FREE_TEXT' | 'DRAG_DROP';
   options: StudentOption[];
-  imageUrl?: string;
+  imageUrl?: string | null;
 
   selectedOptionId?: number;
   textAnswer?: string;
