@@ -239,6 +239,10 @@ export class QuestionBankComponent implements OnInit {
   openCreateModal() {
     const defaultCat = (this.selectedCategoryId !== '0') ? this.selectedCategoryId : '';
     
+    // Left over from an earlier edit, these would save the new question over the edited one.
+    this.isEditMode = false;
+    this.editingQuestionId = null;
+
     this.newQuestion = {
       text: '',
       codeSnippet: '',
@@ -251,6 +255,7 @@ export class QuestionBankComponent implements OnInit {
     this.savedImageUrl = null;
     this.previewUrl = null;
     this.options = [{ text: '', isCorrect: false }, { text: '', isCorrect: false }];
+    this.dragPool = [];
     
     this.isModalOpen = true;
     this.selectedLanguage = 'C';
@@ -329,6 +334,8 @@ export class QuestionBankComponent implements OnInit {
       options: optionsPayload
     };
 
+    // Decided here: by the time the answer comes, the dialog may be open for another question.
+    const successMessage = this.isEditMode ? 'Question updated!' : 'Question created!';
     const request$ = (this.isEditMode && this.editingQuestionId)
         ? this.qbService.updateQuestion(this.editingQuestionId, payload, this.selectedFile)
         : this.qbService.createQuestion(payload, this.selectedFile);
@@ -339,7 +346,7 @@ export class QuestionBankComponent implements OnInit {
             this.closeModal();
             this.loadQuestions();
             this.loadCategories();
-            alert(this.isEditMode ? 'Question updated!' : 'Question created!');
+            alert(successMessage);
         },
         error: (err) => {
             console.error(err);
