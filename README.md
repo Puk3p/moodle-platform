@@ -152,7 +152,7 @@ services/<name>/
 - Revoke individual or all other sessions
 
 ### Admin Panel
-- Manage users and students
+- Manage student and teacher accounts; make a registered user a teacher, or a student again
 - Manage classes
 - Gradebook administration
 - Course creation
@@ -313,6 +313,7 @@ All endpoints are under `/api` on the gateway; the frontend never sees which ser
 | `/api/admin/students`, `/api/admin/classes`, `/api/classes` | identity | Account and class administration |
 | `/api/users/me` | academic | Profile with enrolled or taught courses |
 | `/api/courses`, `/api/resources`, `/api/assignments`, `/api/teacher/dashboard` | academic | Dashboard, course CRUD, modules, resources, assignments, grading |
+| `/api/admin/teachers` | academic | Courses a teacher teaches |
 | `/api/quizzes`, `/api/teacher/quizzes`, `/api/question-bank` | assessment | Quizzes, attempts, results, question bank |
 | `/api/grades`, `/api/admin/grades`, `/api/calendar` | progress | Grades, gradebook, calendar |
 | `/api/chat`, `/ws` | messaging | Chat history (REST) and live messages (WebSocket) |
@@ -339,7 +340,7 @@ All endpoints are under `/api` on the gateway; the frontend never sees which ser
 
 **Bounded contexts.** Each service owns one area of the domain and its data. They ask each other synchronously only when they need an answer to serve a request (`/internal/**` REST APIs, which the gateway never routes), and otherwise react to each other's events.
 
-**Authentication (phantom token).** The browser keeps an opaque HttpOnly session cookie, set and read only by identity-service. On every other route the gateway exchanges it at identity-service for a 60-second RS256 token carrying the user id, email, roles and class, caches it briefly, and forwards it as a bearer token; the cookie never leaves the gateway. Services validate tokens against identity-service's JWKS. Service-to-service calls use OAuth2 client-credentials tokens from the same issuer. Logging out or an admin change evicts the gateway's cache at once through `identity.session` / `identity.user` events.
+**Authentication (phantom token).** The browser keeps an opaque HttpOnly session cookie, set and read only by identity-service. On every other route the gateway exchanges it at identity-service for a 60-second RS256 token carrying the user id, email, roles and class, caches it briefly, and forwards it as a bearer token; the cookie never leaves the gateway. Services validate tokens against identity-service's JWKS. Service-to-service calls use OAuth2 client-credentials tokens from the same issuer. Logging out or an admin change (email, role, 2FA reset, deletion) evicts the gateway's cache at once through `identity.session` / `identity.user` events.
 
 **Events.** Changes other services must hear about are written to a transactional outbox (Spring Modulith's event publication registry) in the same transaction as the change, then published to Kafka as JSON with a logical `event-type` header, keyed by the id they must stay ordered by. Consumers are idempotent; a record that keeps failing goes to `<topic>.DLT` after retries with backoff.
 

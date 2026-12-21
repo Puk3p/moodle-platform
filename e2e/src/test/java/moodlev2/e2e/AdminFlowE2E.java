@@ -4,6 +4,8 @@ import static moodlev2.e2e.CourseworkFlowE2E.findBy;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -152,6 +154,53 @@ class AdminFlowE2E extends E2EBase {
                                 .expect(200)
                                 .body())
                 .doesNotContain(student.email());
+    }
+
+    /**
+     * The gateway caches what it knows of a session, roles included. The teacher page is asked for
+     * right before and right after each change, so an answer from the cache would show.
+     */
+    @Test
+    void aRoleChangeAppliesAtOnceInEveryService() {
+        TestUser admin = admin();
+        TestUser user = student();
+        placeInClass(admin, user, createClass(admin));
+        String role = "/api/admin/students/" + user.id() + "/role";
+        String taught = "/api/admin/teachers/" + user.id() + "/courses";
+        user.api().get("/api/teacher/dashboard").expect(403);
+
+        admin.api().put(role, Map.of("role", "TEACHER")).expect(200);
+
+        signedOutSoon(user.api());
+        TestUser teacher =
+                new TestUser(
+                        user.id(),
+                        user.email(),
+                        user.password(),
+                        login(user.email(), user.password()));
+        teacher.api().get("/api/teacher/dashboard").expect(200);
+        JsonNode profile = teacher.api().get("/api/users/me").expect(200).json();
+        assertThat(profile.get("role").asText()).isEqualTo("TEACHER");
+        assertThat(admin.api().get(taught).expect(200).json()).isEmpty();
+
+        Course course = createCourse(teacher, createClass(admin));
+        assertThat(findBy(admin.api().get(taught).expect(200).json(), "code", course.code()))
+                .isNotNull();
+
+        admin.api().put(role, Map.of("role", "STUDENT")).expect(200);
+
+        signedOutSoon(teacher.api());
+        ApiClient again = login(user.email(), user.password());
+        again.get("/api/teacher/dashboard").expect(403);
+        // The course is still there for the other teachers.
+        teacher().api().get("/api/courses/" + course.code() + "/edit").expect(200);
+    }
+
+    /** Through the gateway: well before its cache would have expired by itself (20 s). */
+    private static void signedOutSoon(ApiClient client) {
+        Instant start = Instant.now();
+        eventually(() -> client.get("/api/teacher/dashboard").status() == 401);
+        assertThat(Duration.between(start, Instant.now())).isLessThan(Duration.ofSeconds(5));
     }
 
     @Test

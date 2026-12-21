@@ -3,6 +3,7 @@ package moodlev2.identity.application.admin;
 import static moodlev2.identity.support.Fixtures.user;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
@@ -11,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Optional;
 import moodlev2.identity.api.Role;
 import moodlev2.identity.api.UserDeletedEvent;
@@ -18,8 +20,10 @@ import moodlev2.identity.api.UserEmailChangedEvent;
 import moodlev2.identity.application.auth.SessionService;
 import moodlev2.identity.infrastructure.persistence.ClassRepository;
 import moodlev2.identity.infrastructure.persistence.SpringDataUserRepository;
+import moodlev2.identity.infrastructure.persistence.entity.ClassEntity;
 import moodlev2.identity.infrastructure.persistence.entity.UserEntity;
 import moodlev2.identity.shared.NotFoundException;
+import moodlev2.identity.web.admin.dto.AdminStudentDto;
 import moodlev2.identity.web.admin.dto.UpdateStudentRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -62,6 +66,12 @@ class AdminUsersServiceTest {
         return new UpdateStudentRequest(" Ana ", " Pop ", email, null);
     }
 
+    private UserEntity teacher() {
+        UserEntity teacher = user(5, "teacher@test.com", Role.TEACHER);
+        when(userRepository.findById(5L)).thenReturn(Optional.of(teacher));
+        return teacher;
+    }
+
     private static HttpStatus statusOf(Throwable t) {
         return HttpStatus.valueOf(((ResponseStatusException) t).getStatusCode().value());
     }
@@ -69,12 +79,14 @@ class AdminUsersServiceTest {
     // ── Refusals ─────────────────────────────────────────────────────────────
 
     @Test
-    void adminCannotEditDisableOrDeleteThemselves() {
+    void adminCannotChangeOrDeleteThemselves() {
         assertThatThrownBy(() -> service.updateStudent(1L, edit(ACTOR), ACTOR))
                 .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> service.disableTwoFactor(1L, ACTOR))
                 .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> service.deleteUser(1L, "ADMIN@test.com"))
+                .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> service.changeRole(1L, Role.STUDENT, ACTOR))
                 .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
 
         verify(userRepository, never()).save(any());
@@ -90,8 +102,11 @@ class AdminUsersServiceTest {
                 .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> service.deleteUser(2L, ACTOR))
                 .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> service.changeRole(2L, Role.STUDENT, ACTOR))
+                .satisfies(t -> assertThat(statusOf(t)).isEqualTo(HttpStatus.FORBIDDEN));
 
         assertThat(otherAdmin.getEmail()).isEqualTo("admin2@test.com");
+        assertThat(otherAdmin.getRoles()).containsExactlyInAnyOrder(Role.ADMIN, Role.TEACHER);
         verify(userRepository, never()).delete(any());
         verifyNoInteractions(sessionService, events);
     }
@@ -143,6 +158,105 @@ class AdminUsersServiceTest {
         verifyNoInteractions(sessionService, events);
     }
 
+    @Test
+    void aTeacherCannotBePlacedInAClass() {
+        UserEntity teacher = teacher();
+
+        assertThatThrownBy(
+                        () ->
+                                service.updateStudent(
+                                        5L,
+                                        new UpdateStudentRequest("Ana", "Pop", "new@test.com", 7L),
+                                        ACTOR))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(teacher.getEmail()).isEqualTo("teacher@test.com");
+        assertThat(teacher.getClazz()).isNull();
+        verify(userRepository, never()).save(any());
+    }
+
+    // ── Listing ──────────────────────────────────────────────────────────────
+
+    @Test
+    void studentsAndTeachersAreListedButNotAdministrators() {
+        UserEntity both = user(6, "both@test.com", Role.STUDENT, Role.TEACHER);
+        UserEntity none = user(7, "none@test.com");
+        when(userRepository.findAll())
+                .thenReturn(
+                        List.of(
+                                admin,
+                                otherAdmin,
+                                student,
+                                user(5, "t@test.com", Role.TEACHER),
+                                both,
+                                none));
+
+        assertThat(service.getStudentsAndTeachers())
+                .extracting(AdminStudentDto::id, AdminStudentDto::role)
+                .containsExactly(
+                        tuple(3L, Role.STUDENT), tuple(5L, Role.TEACHER), tuple(6L, Role.TEACHER));
+    }
+
+    // ── Role ─────────────────────────────────────────────────────────────────
+
+    @Test
+    void aStudentMadeATeacherLeavesTheirClassAndIsSignedOut() {
+        student.setClazz(new ClassEntity());
+
+        service.changeRole(3L, Role.TEACHER, ACTOR);
+
+        assertThat(student.getRoles()).containsExactly(Role.TEACHER);
+        assertThat(student.getClazz()).isNull();
+        verify(userRepository).save(student);
+        verify(sessionService).revokeAll(3L);
+    }
+
+    @Test
+    void aTeacherMadeAStudentAgainIsSignedOut() {
+        UserEntity teacher = teacher();
+
+        service.changeRole(5L, Role.STUDENT, ACTOR);
+
+        assertThat(teacher.getRoles()).containsExactly(Role.STUDENT);
+        verify(userRepository).save(teacher);
+        verify(sessionService).revokeAll(5L);
+    }
+
+    @Test
+    void someoneHoldingBothRolesKeepsOnlyTheChosenOne() {
+        UserEntity both = user(6, "both@test.com", Role.STUDENT, Role.TEACHER);
+        when(userRepository.findById(6L)).thenReturn(Optional.of(both));
+
+        service.changeRole(6L, Role.STUDENT, ACTOR);
+
+        assertThat(both.getRoles()).containsExactly(Role.STUDENT);
+        verify(sessionService).revokeAll(6L);
+    }
+
+    @Test
+    void choosingTheRoleSomeoneAlreadyHasChangesNothing() {
+        ClassEntity clazz = new ClassEntity();
+        student.setClazz(clazz);
+
+        service.changeRole(3L, Role.STUDENT, ACTOR);
+
+        assertThat(student.getClazz()).isSameAs(clazz);
+        verify(userRepository, never()).save(any());
+        verifyNoInteractions(sessionService, events);
+    }
+
+    @Test
+    void nobodyIsMadeAnAdministrator() {
+        for (Role refused : new Role[] {Role.ADMIN, null}) {
+            assertThatThrownBy(() -> service.changeRole(3L, refused, ACTOR))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        assertThat(student.getRoles()).containsExactly(Role.STUDENT);
+        verify(userRepository, never()).save(any());
+        verifyNoInteractions(sessionService, events);
+    }
+
     // ── 2FA reset and deletion ───────────────────────────────────────────────
 
     @Test
@@ -169,8 +283,7 @@ class AdminUsersServiceTest {
 
     @Test
     void teachersCanStillBeManaged() {
-        UserEntity teacher = user(5, "teacher@test.com", Role.TEACHER);
-        when(userRepository.findById(5L)).thenReturn(Optional.of(teacher));
+        UserEntity teacher = teacher();
 
         service.deleteUser(5L, ACTOR);
 

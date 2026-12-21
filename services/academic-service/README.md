@@ -16,6 +16,7 @@ Through the gateway (user token, CSRF checked there):
 | `/api/resources/**, /api/assignments/**` | Resources and uploads, assignments, submissions, grading |
 | `/api/announcements/**, /api/teacher/dashboard` | Announcements, teacher dashboard |
 | `/api/users/me` | Profile with enrolled or taught courses |
+| `/api/admin/teachers/{id}/courses` | Courses someone teaches, for the admin page to warn before they stop being a teacher |
 
 Internal, for the gateway and other services only (never routed from outside; service token):
 

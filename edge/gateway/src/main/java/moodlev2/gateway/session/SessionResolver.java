@@ -26,7 +26,8 @@ import reactor.util.retry.Retry;
  * includes the User-Agent, so a cookie replayed from another browser is never served a cached
  * token: it goes to identity-service, which refuses it (and revokes the session). A revoked session
  * or a changed account is evicted at once from identity-service's events ({@link
- * SessionEventsListener}); the TTL only bounds staleness of what has no event (a role change).
+ * SessionEventsListener}); a role changed by an admin signs the user out, so it counts as revoked.
+ * The TTL only bounds staleness of what has no event (an account edited directly in the database).
  */
 @Component
 public class SessionResolver {

@@ -16,8 +16,8 @@ import java.util.function.Supplier;
 
 /**
  * Base for end-to-end tests: everything goes through the gateway of a running stack, as the SPA
- * would. identity-service's database is touched only to give test accounts a role (there is no API
- * for that).
+ * would. identity-service's database is touched only to give test accounts a role (no API makes an
+ * administrator, and one is needed to make a teacher).
  *
  * <p>Tests never rely on a clean database: each creates its own users, classes and courses.
  */

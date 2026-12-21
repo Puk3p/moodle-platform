@@ -15,7 +15,8 @@ Through the gateway (user token, CSRF checked there):
 | `/api/auth/**` | Register, login, logout, current session, forgot/reset password, 2FA |
 | `/oauth2/**, /login/oauth2/**` | Google and Facebook sign-in |
 | `/api/users/** (not /me)` | Change password, sessions, profile picture, teachers list |
-| `/api/admin/students/**, /api/admin/classes/**, /api/classes/**` | Account and class administration |
+| `/api/admin/students/**, /api/admin/classes/**, /api/classes/**` | Account (students and teachers) and class administration |
+| `PUT /api/admin/students/{id}/role` | Make a user a `TEACHER` or a `STUDENT`; signs them out, and a new teacher leaves their class |
 
 The gateway passes these through untouched: this service sets and reads the session and XSRF cookies itself.
 
