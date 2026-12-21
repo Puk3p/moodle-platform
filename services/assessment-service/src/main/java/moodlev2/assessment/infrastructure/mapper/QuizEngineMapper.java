@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import moodlev2.assessment.infrastructure.persistence.entity.QuizEntity;
 import moodlev2.assessment.infrastructure.persistence.entity.QuizQuestionEntity;
+import moodlev2.assessment.shared.QuestionImages;
 import moodlev2.assessment.web.quiz.dto.StudentQuizViewDto;
 import org.springframework.stereotype.Component;
 
@@ -42,6 +43,11 @@ public class QuizEngineMapper {
         }
 
         return new StudentQuizViewDto.StudentQuestionDto(
-                q.getId(), q.getText(), q.getPoints(), q.getType(), optionDtos);
+                q.getId(),
+                q.getText(),
+                q.getPoints(),
+                q.getType(),
+                optionDtos,
+                QuestionImages.ofQuizQuestion(q.getId(), q.getImageUrl()));
     }
 }

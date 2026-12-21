@@ -73,6 +73,27 @@ class QuizEngineMapperTest {
     }
 
     @Test
+    void theImageIsAnAddressTheStudentCanLoadNotTheStoredName() {
+        QuizEntity quiz = quizWith("SINGLE_CHOICE", false);
+        quiz.getQuestions().get(0).setImageUrl("/uploads/0b6f1c1e_the answer is B.png");
+
+        StudentQuizViewDto.StudentQuestionDto shown =
+                mapper.toStudentView(quiz, 500L).questions().get(0);
+
+        assertThat(shown.imageUrl()).isEqualTo("/api/quizzes/questions/1/image");
+    }
+
+    @Test
+    void aQuestionWithoutAnImageHasNoAddress() {
+        assertThat(
+                        mapper.toStudentView(quizWith("SINGLE_CHOICE", false), 500L)
+                                .questions()
+                                .get(0)
+                                .imageUrl())
+                .isNull();
+    }
+
+    @Test
     void shuffleOptionsStillShufflesOtherTypes() {
         QuizEntity quiz = quizWith("SINGLE_CHOICE", true);
 

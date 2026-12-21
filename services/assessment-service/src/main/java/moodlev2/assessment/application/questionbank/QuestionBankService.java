@@ -13,6 +13,7 @@ import moodlev2.assessment.infrastructure.persistence.entity.QuestionEntity;
 import moodlev2.assessment.infrastructure.persistence.entity.QuestionOptionEntity;
 import moodlev2.assessment.infrastructure.persistence.entity.TagEntity;
 import moodlev2.assessment.shared.FileStorageService;
+import moodlev2.assessment.shared.QuestionImages;
 import moodlev2.assessment.web.questionbank.dto.CategoryDto;
 import moodlev2.assessment.web.questionbank.dto.CreateCategoryRequest;
 import moodlev2.assessment.web.questionbank.dto.CreateQuestionRequest;
@@ -90,7 +91,8 @@ public class QuestionBankService {
                 formatEnum(q.getDifficulty().name()),
                 q.getUsageCount(),
                 catId,
-                options);
+                options,
+                QuestionImages.ofBankQuestion(q.getId(), q.getImageUrl()));
     }
 
     private String formatEnum(String val) {
@@ -134,8 +136,7 @@ public class QuestionBankService {
         }
 
         if (file != null && !file.isEmpty()) {
-            String path = fileStorageService.storeFile(file);
-            question.setImageUrl(path);
+            question.setImageUrl(storeImage(file));
         }
 
         questionRepository.save(question);
@@ -197,11 +198,19 @@ public class QuestionBankService {
         }
 
         if (file != null && !file.isEmpty()) {
-            String path = fileStorageService.storeFile(file);
-            q.setImageUrl(path);
+            q.setImageUrl(storeImage(file));
         }
 
         questionRepository.save(q);
+    }
+
+    /** Refuses a file that could be stored but never shown (see {@link QuestionImages}). */
+    private String storeImage(MultipartFile file) {
+        if (QuestionImages.typeOf(file.getOriginalFilename()).isEmpty()) {
+            throw new IllegalArgumentException(
+                    "A question's image must be a PNG, JPEG, GIF or WebP file.");
+        }
+        return fileStorageService.storeFile(file);
     }
 
     /**

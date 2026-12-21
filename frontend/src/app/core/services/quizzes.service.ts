@@ -1,8 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { API_BASE_URL } from '../config/api-endpoints';
+import { API_BASE_URL, withImageAddress } from '../config/api-endpoints';
 import { Quiz } from '../models/quiz.model';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { QuizResult, QuizSubmission, StudentQuizView } from '../models/quiz-take.model';
 import { ProctorReport } from '../models/proctor-report.model';
 
@@ -47,7 +47,9 @@ export class QuizzesService {
   }
 
   getAttemptReview(attemptId: string): Observable<any> {
-    return this.http.get<any>(`${API_BASE_URL}/api/teacher/quizzes/attempts/${attemptId}/review`);
+    return this.http
+      .get<any>(`${API_BASE_URL}/api/teacher/quizzes/attempts/${attemptId}/review`)
+      .pipe(map((review) => ({ ...review, questions: review.questions?.map(withImageAddress) })));
   }
 
   getProctorReport(attemptId: string): Observable<ProctorReport> {
@@ -56,7 +58,9 @@ export class QuizzesService {
 
   startQuiz(quizId: number, password?: string): Observable<StudentQuizView> {
     const body = { password: password || null };
-    return this.http.post<StudentQuizView>(`${this.adminUrl}/${quizId}/start`, body);
+    return this.http
+      .post<StudentQuizView>(`${this.adminUrl}/${quizId}/start`, body)
+      .pipe(map((view) => ({ ...view, questions: view.questions?.map(withImageAddress) })));
   }
 
   submitQuiz(submission: QuizSubmission): Observable<QuizResult> {

@@ -12,4 +12,6 @@ public record QuestionReviewDto(
         boolean isCorrect,
         String studentAnswer,
         List<OptionReviewDto> options,
-        String feedback) {}
+        String feedback,
+        // Root-relative address to load it from; null when the question has no image.
+        String imageUrl) {}

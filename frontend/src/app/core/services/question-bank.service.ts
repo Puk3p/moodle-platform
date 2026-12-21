@@ -1,8 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { Category, Question } from '../models/question-bank.model';
-import { API_BASE_URL } from '../config/api-endpoints';
+import { API_BASE_URL, withImageAddress } from '../config/api-endpoints';
 
 @Injectable({
   providedIn: 'root'
@@ -22,7 +22,9 @@ export class QuestionBankService {
       params = params.set('search', searchTerm);
     }
 
-    return this.http.get<Question[]>(`${this.apiUrl}/questions`, { params });
+    return this.http
+      .get<Question[]>(`${this.apiUrl}/questions`, { params })
+      .pipe(map((questions) => questions.map(withImageAddress)));
   }
 
   createQuestion(questionData: any, file: File | null = null): Observable<void> {

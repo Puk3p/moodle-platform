@@ -8,6 +8,7 @@ export interface Question {
   type: QuestionType;
   difficulty: Difficulty;
   usageCount: number;
+  imageUrl?: string | null;
 }
 
 export interface Category {

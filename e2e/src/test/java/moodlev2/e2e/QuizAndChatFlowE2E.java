@@ -161,6 +161,45 @@ class QuizAndChatFlowE2E extends E2EBase {
     }
 
     @Test
+    void aQuestionsImageReachesTheStudentTakingTheQuiz() {
+        TestUser admin = admin();
+        TestUser teacher = teacher();
+        TestUser student = student();
+        TestUser outsider = student();
+        long classId = createClass(admin);
+        placeInClass(admin, student, classId);
+        Course course = createCourse(teacher, classId);
+
+        String content = "not really a picture, but nothing here decodes it";
+        long questionId =
+                createQuestion(
+                        teacher,
+                        "What is shown? " + course.code(),
+                        new ApiClient.FilePart("graph 1.png", "image/png", content.getBytes()));
+        String title = "Pictures " + course.code();
+        Map<String, Object> quiz = new HashMap<>();
+        quiz.put("title", title);
+        quiz.put("courseId", course.id());
+        quiz.put("generationType", "MANUAL");
+        quiz.put("specificQuestionIds", List.of(questionId));
+        teacher.api().post("/api/quizzes/create", quiz).expect(200);
+        JsonNode quizzes = teacher.api().get("/api/teacher/quizzes").expect(200).json();
+        long quizId = findBy(quizzes, "title", title).get("id").asLong();
+
+        JsonNode attempt =
+                student.api()
+                        .post("/api/quizzes/" + quizId + "/start", Map.of())
+                        .expect(200)
+                        .json();
+        String image = attempt.get("questions").get(0).get("imageUrl").asText();
+
+        assertThat(student.api().get(image).expect(200).body()).isEqualTo(content);
+        assertThat(teacher.api().get(image).expect(200).body()).isEqualTo(content);
+        outsider.api().get(image).expect(404);
+        anonymous().get(image).expect(401);
+    }
+
+    @Test
     void removingAModuleKeepsItsQuizzes() {
         TestUser admin = admin();
         TestUser teacher = teacher();
@@ -215,6 +254,10 @@ class QuizAndChatFlowE2E extends E2EBase {
     }
 
     private long createQuestion(TestUser teacher, String text) {
+        return createQuestion(teacher, text, null);
+    }
+
+    private long createQuestion(TestUser teacher, String text, ApiClient.FilePart image) {
         String category = "Cat " + text.hashCode();
         Map<String, Object> newCategory = new HashMap<>();
         newCategory.put("name", category);
@@ -234,12 +277,12 @@ class QuizAndChatFlowE2E extends E2EBase {
         data.put("categoryId", categoryId);
         data.put("tags", List.of("it"));
         data.put("options", options);
-        teacher.api()
-                .multipart(
-                        "POST",
-                        "/api/question-bank/questions",
-                        Map.of("data", new ApiClient.JsonPart(data)))
-                .expect(200);
+        Map<String, Object> parts = new HashMap<>();
+        parts.put("data", new ApiClient.JsonPart(data));
+        if (image != null) {
+            parts.put("file", image);
+        }
+        teacher.api().multipart("POST", "/api/question-bank/questions", parts).expect(200);
 
         JsonNode questions =
                 teacher.api()

@@ -243,7 +243,7 @@
       <div class="form-group">
         <label>Attachment (Optional)</label>
         <div class="file-drop-area" (click)="fileInput.click()" *ngIf="!selectedFile">
-          <input #fileInput type="file" style="display: none;" accept="image/*" (change)="onFileSelected($event)">
+          <input #fileInput type="file" style="display: none;" accept="image/png,image/jpeg,image/gif,image/webp" (change)="onFileSelected($event)">
           <div class="upload-placeholder">
             <fa-icon [icon]="faCloudArrowUp" class="upload-icon"></fa-icon>
             <span>Click to upload an image</span>

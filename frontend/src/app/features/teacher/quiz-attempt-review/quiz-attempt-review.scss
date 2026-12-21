@@ -224,6 +224,14 @@ $text-gray: #6b7280;
     .q-body {
     padding: 1.5rem;
     
+    .q-image img {
+        max-width: 100%;
+        max-height: 320px;
+        border: 1px solid $border;
+        border-radius: 8px;
+        margin-bottom: 1.5rem;
+    }
+
     .q-text { 
         font-size: 1.15rem; 
         font-weight: 500;
