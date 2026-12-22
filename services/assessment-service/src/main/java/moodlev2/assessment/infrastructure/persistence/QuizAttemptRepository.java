@@ -15,6 +15,8 @@ public interface QuizAttemptRepository extends JpaRepository<QuizAttemptEntity, 
     Optional<QuizAttemptEntity> findByQuizIdAndUserIdAndStatus(
             Long quizId, Long userId, String status);
 
+    boolean existsByQuizIdAndUserIdAndStatus(Long quizId, Long userId, String status);
+
     /** Unsubmitted attempts by this user on quizzes that block messaging while they run. */
     @Query(
             "SELECT a FROM QuizAttemptEntity a JOIN FETCH a.quiz q "

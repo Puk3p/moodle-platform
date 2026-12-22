@@ -107,4 +107,20 @@ class QuizManagementServiceTest {
         assertThat(everDiffered).isTrue();
         verify(quizRepository, atLeastOnce()).save(any(QuizEntity.class));
     }
+
+    @Test
+    void theQuizKeepsTheBankQuestionsImage() {
+        when(catalog.findCourse(10L))
+                .thenReturn(Optional.of(new CourseSummary(10L, "CS101", "Course CS101", null)));
+        QuestionEntity bankQuestion = dragDropBankQuestion();
+        bankQuestion.setImageUrl("/uploads/0b6f1c1e_steps.png");
+        when(questionRepository.findById(900L)).thenReturn(Optional.of(bankQuestion));
+
+        service.createQuiz(manualQuiz());
+
+        ArgumentCaptor<QuizEntity> saved = ArgumentCaptor.forClass(QuizEntity.class);
+        verify(quizRepository).save(saved.capture());
+        assertThat(saved.getValue().getQuestions().get(0).getImageUrl())
+                .isEqualTo("/uploads/0b6f1c1e_steps.png");
+    }
 }

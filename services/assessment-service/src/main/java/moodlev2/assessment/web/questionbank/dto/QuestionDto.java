@@ -10,6 +10,8 @@ public record QuestionDto(
         String difficulty,
         int usageCount,
         String categoryId,
-        List<OptionDto> options) {
+        List<OptionDto> options,
+        // Root-relative address to load it from; null when the question has no image.
+        String imageUrl) {
     public record OptionDto(String text, boolean isCorrect) {}
 }

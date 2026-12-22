@@ -166,6 +166,7 @@ public class QuizManagementService {
         qq.setType(bankQ.getType().name());
         qq.setPoints(1);
         qq.setSortOrder(order);
+        qq.setImageUrl(bankQ.getImageUrl());
 
         // Option ids are assigned in insertion order. Inserting in authored order would make a
         // drag-and-drop question's ids spell out its answer, so insert in a random order; each
