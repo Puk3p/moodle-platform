@@ -30,6 +30,16 @@ export function licenseState(school, now) {
   return school.validUntil >= today(now) ? 'valid' : 'expired';
 }
 
+/** How long before its end a license starts to be a problem. */
+export const WARN_DAYS = 30;
+
 /** Days until the license ends: 0 on its last day, negative after. */
 export const daysLeft = (school, now) =>
   Math.round((Date.parse(school.validUntil) - Date.parse(today(now))) / 86_400_000);
+
+/** The end a new license is given if the owner chooses no other. */
+export function aYearFrom(now) {
+  const end = new Date(`${today(now)}T00:00:00Z`);
+  end.setUTCFullYear(end.getUTCFullYear() + 1);
+  return end.toISOString().slice(0, 10);
+}

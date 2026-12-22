@@ -150,7 +150,7 @@ test('a school sees itself, and nothing of the owner or of other schools', async
   const school = await signedIn(mine.email);
   const { body } = await school.get('/');
   assert.match(body, new RegExp(mine.name));
-  assert.match(body, /A apărut v1\.10\.0\. Se instalează singură la noapte/);
+  assert.match(body, /A apărut versiunea 1\.10\.0\. Se instalează singură la noapte/);
   assert.doesNotMatch(body, new RegExp(other.name));
   for (const path of ['/scoli', '/scoli/noua', '/versiuni', mine.page, other.page]) assert.equal((await school.get(path)).status, 404, path);
   for (const path of ['/scoli', mine.page, `${mine.page}/cod`, `${other.page}/suspendare`, '/versiuni/v1.9.0']) {
@@ -175,8 +175,32 @@ test('the owner types a school in, and what is typed is not trusted', async () =
 test('the code is shown even when it cannot be emailed', async () => {
   const owner = await signedIn(OWNER);
   mailFails = true;
-  const { code } = await newSchool(owner, { mail: 'da' });
-  assert.ok(code);
+  const { body } = await owner.post('/scoli', { name: 'Fără email', emails: 'it@far.test', validUntil: '2027-12-31', mail: 'da' });
+  assert.match(body, /MDL(-[2-9A-Z]{5}){5}/);
+  assert.match(body, /Emailul nu a putut fi trimis/, 'and the owner knows that the school got nothing');
+  mailFails = false;
+  assert.doesNotMatch((await owner.post('/scoli', { name: 'Nici cerut', emails: 'it@far.test', validUntil: '2027-12-31' })).body, /nu a putut fi trimis/);
+});
+
+test('a page says what was just done, and nothing that somebody wrote in its address', async () => {
+  const owner = await signedIn(OWNER);
+  const school = await newSchool(owner);
+  const { location } = (await owner.post(school.page, { name: school.name, emails: school.email, validUntil: '2028-12-31' })).headers;
+  assert.match((await owner.get(location)).body, /Modificările au fost salvate/);
+  for (const word of ['constructor', '<b>x</b>']) {
+    const { status, body } = await owner.get(`${school.page}?gata=${encodeURIComponent(word)}`);
+    assert.equal(status, 200);
+    assert.doesNotMatch(body, /role="status"/);
+  }
+});
+
+test('a page runs the portal\'s own script and no other', async () => {
+  const owner = await signedIn(OWNER);
+  const { headers, body } = await owner.post('/scoli', { name: 'Cu buton', emails: 'it@buton.test', validUntil: '2027-12-31' });
+  const allowed = /script-src '(sha256-[^']+)'/.exec(headers['content-security-policy'])[1];
+  const scripts = [...body.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(([, script]) => `sha256-${createHash('sha256').update(script).digest('base64')}`);
+  assert.deepEqual(scripts, [allowed]);
+  assert.doesNotMatch(headers['content-security-policy'], /unsafe/);
 });
 
 test('a server with a license gets the newest release, and working links', async () => {
@@ -259,8 +283,9 @@ test('a version can be described, and withdrawn', async () => {
   const school = await newSchool(owner);
   assert.equal((await report(school.code)).latest, 'v1.11.0');
   assert.match((await (await signedIn(school.email)).get('/')).body, /Teme cu termen limită/);
-  await owner.post('/versiuni/v1.11.0', { notes: 'Teme cu termen limită', withdrawn: 'da' });
+  await owner.post('/versiuni/v1.11.0', { withdrawn: 'da' });
   assert.equal((await report(school.code)).latest, 'v1.10.0');
+  assert.match((await owner.get('/versiuni')).body, /Teme cu termen limită/, 'withdrawing keeps what was written');
   assert.equal((await download(school.code, { version: 'v1.11.0' })).status, 404);
   await assert.rejects(publish('v1.11.0'), 'a published version is not replaced');
   assert.equal((await owner.post('/versiuni/v9.9.9', { notes: 'x' })).status, 404);
@@ -275,7 +300,7 @@ test('the history keeps what was installed', async () => {
   const { history, report: last } = await store.getSchool(school.id);
   assert.deepEqual(history.map((h) => [h.from, h.to]), [['v1.9.0', 'v1.10.0'], [undefined, 'v1.9.0']]);
   assert.equal(last.lastUpdate, 'v1.9.0 -> v1.10.0');
-  assert.match((await owner.get(school.page)).body, /v1\.9\.0 → v1\.10\.0/);
+  assert.match((await owner.get(school.page)).body, /De la 1\.9\.0 la 1\.10\.0/);
 });
 
 test('the owner is told about a problem once, and again if it comes back', async () => {
@@ -291,7 +316,7 @@ test('the owner is told about a problem once, and again if it comes back', async
   await app.tellOwners();
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].to, [OWNER]);
-  assert.match(sent[0].text, /Actualizarea la v1\.10\.0 nu a mers; a rămas pe v1\.9\.0/);
+  assert.match(sent[0].text, /Actualizarea la 1\.10\.0 nu a mers; a rămas pe 1\.9\.0/);
   assert.doesNotMatch(sent[0].text, new RegExp(`${silent.name}\\n`));
 
   await app.tellOwners();

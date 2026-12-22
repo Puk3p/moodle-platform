@@ -94,6 +94,11 @@ main() {
   done
   check_server
   [ ! -f "$STATE/installed" ] || die "already installed; to update: sudo moodle update"
+  mkdir -p "$ROOT"
+  # A server may have a rule (an ACL) on /opt that lets everyone write in what is made there, whatever
+  # the umask. Nothing in this folder inherits it.
+  if command -v setfacl >/dev/null; then setfacl -b "$ROOT"; fi
+  chmod 755 "$ROOT"
   mkdir -p "$STATE" "$ROOT/backups"
   chmod 700 "$STATE" "$ROOT/backups"
   [ -n "$license" ] || license=$(cat "$STATE/license" 2>/dev/null || ask_license)

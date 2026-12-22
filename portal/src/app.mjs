@@ -1,6 +1,7 @@
 // What the portal answers: pages for people, and /api for the servers of the schools.
 import { tellOwners } from './health.mjs';
-import { hash, hashCode, hintOf, licenseState, newCode, newSecret } from './licenses.mjs';
+import { CONTENT_POLICY } from './layout.mjs';
+import { aYearFrom, hash, hashCode, hintOf, licenseState, newCode, newSecret } from './licenses.mjs';
 import * as pages from './pages.mjs';
 import { isVersion, newestFirst } from './versions.mjs';
 
@@ -18,7 +19,7 @@ const PAGE_HEADERS = {
   // The sign-in link is in the address, so it must not be passed on to other sites. (With
   // no-referrer, browsers would also send the portal's own forms without their origin.)
   'referrer-policy': 'same-origin',
-  'content-security-policy': `default-src 'none'; style-src 'sha256-${pages.STYLE_HASH}'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+  'content-security-policy': CONTENT_POLICY,
   'strict-transport-security': 'max-age=31536000',
   'x-content-type-options': 'nosniff',
 };
@@ -179,8 +180,9 @@ export function createApp({ store, downloads, mail, config, now = Date.now }) {
     if (errors.length) return page(pages.newSchool({ user, values, errors }), 400);
     const { code, ...kept } = issue();
     const school = await store.createSchool({ ...fields, ...kept });
-    let mailed = false;
+    let mailed;
     if (values.mail) {
+      mailed = false;
       try {
         await mail.send({
           to: school.emails,
@@ -197,33 +199,33 @@ export function createApp({ store, downloads, mail, config, now = Date.now }) {
   }
 
   async function schoolAction(user, request, school, action) {
-    const back = go(`/scoli/${school.id}`);
+    const back = (done) => go(`/scoli/${school.id}?gata=${done}`);
     switch (action) {
       case undefined: {
         const { values, errors, school: fields } = readSchool(request.body);
         if (errors.length) return page(pages.schoolPage({ user, school, values, errors, now: now() }), 400);
         await store.updateSchool(school.id, fields);
-        return back;
+        return back('salvat');
       }
       case 'cod': {
         const { code, ...kept } = issue();
         await store.replaceCode(school, kept);
-        return page(pages.codeShown({ user, school, code, mailed: false, config }));
+        return page(pages.codeShown({ user, school, code, config }));
       }
       case 'server':
         // Its last report too: it is about a server the license does not have any more.
         await store.updateSchool(school.id, { server: undefined, report: undefined, told: undefined });
-        return back;
+        return back('eliberat');
       case 'suspendare':
         await store.updateSchool(school.id, { blocked: true });
-        return back;
+        return back('suspendata');
       case 'reactivare':
         await store.updateSchool(school.id, { blocked: undefined });
-        return back;
+        return back('reactivata');
       case 'stergere':
-        if (!school.blocked) return back;
+        if (!school.blocked) return go(`/scoli/${school.id}`);
         await store.deleteSchool(school);
-        return go('/scoli');
+        return go('/scoli?gata=stearsa');
       default:
         return undefined;
     }
@@ -231,23 +233,26 @@ export function createApp({ store, downloads, mail, config, now = Date.now }) {
 
   async function changeRelease(version, request) {
     const form = new URLSearchParams(request.body);
-    const change = { notes: (form.get('notes') ?? '').trim().slice(0, 4000) || undefined };
+    const change = {};
+    if (form.has('notes')) change.notes = form.get('notes').trim().slice(0, 4000) || undefined;
     if (form.has('withdrawn')) change.withdrawn = form.get('withdrawn') === 'da' || undefined;
-    await store.updateRelease(version, change);
-    return go('/versiuni');
+    if (Object.keys(change).length) await store.updateRelease(version, change);
+    const done = !form.has('withdrawn') ? 'salvat' : change.withdrawn ? 'retrasa' : 'oferita';
+    return go(`/versiuni?gata=${done}`);
   }
 
   async function ownerPage(user, request) {
     const { method, path } = request;
+    const done = request.query.get('gata');
     if (path === '/scoli' && method === 'POST') return addSchool(user, request);
     if (path === '/scoli') {
       const [schools, releases] = await Promise.all([store.listSchools(), offered()]);
-      return page(pages.schoolList({ user, schools, releases, now: now() }));
+      return page(pages.schoolList({ user, schools, releases, done, now: now() }));
     }
-    if (path === '/scoli/noua') return page(pages.newSchool({ user }));
+    if (path === '/scoli/noua') return page(pages.newSchool({ user, values: { validUntil: aYearFrom(now()) } }));
     if (path === '/versiuni') {
       const [schools, releases] = await Promise.all([store.listSchools(), store.listReleases()]);
-      return page(pages.releaseList({ user, schools, releases: releases.sort((a, b) => newestFirst(a.version, b.version)) }));
+      return page(pages.releaseList({ user, schools, releases: releases.sort((a, b) => newestFirst(a.version, b.version)), done }));
     }
     const [, version] = /^\/versiuni\/([^/]+)$/.exec(path) ?? [];
     if (version && method === 'POST' && isVersion(version) && (await store.listReleases()).some((r) => r.version === version)) {
@@ -257,7 +262,7 @@ export function createApp({ store, downloads, mail, config, now = Date.now }) {
     const school = id && (await store.getSchool(id));
     if (!school) return undefined;
     if (method === 'POST') return schoolAction(user, request, school, action);
-    return action ? undefined : page(pages.schoolPage({ user, school, now: now() }));
+    return action ? undefined : page(pages.schoolPage({ user, school, done, now: now() }));
   }
 
   async function answer(request) {

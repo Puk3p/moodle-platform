@@ -1,10 +1,9 @@
 // What is wrong with a school's server, from its last report.
-import { day } from './format.mjs';
-import { daysLeft, licenseState } from './licenses.mjs';
+import { day, versionName } from './format.mjs';
+import { daysLeft, licenseState, WARN_DAYS } from './licenses.mjs';
 
 /** A server reports every night, so two missed nights mean something happened to it. */
 export const SILENT_AFTER = 50 * 3600 * 1000;
-export const WARN_DAYS = 30;
 
 /**
  * The problems of a school, each with a key that stays the same while the problem does: the owner is
@@ -34,7 +33,7 @@ export function problemsOf(school, now) {
   if (report.failedVersion) {
     problems.push({
       key: `failed:${report.failedVersion}`,
-      text: `Actualizarea la ${report.failedVersion} nu a mers; a rămas pe ${report.version}`,
+      text: `Actualizarea la ${versionName(report.failedVersion)} nu a mers; a rămas pe ${versionName(report.version)}`,
     });
   }
   return problems;
