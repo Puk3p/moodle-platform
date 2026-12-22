@@ -1,0 +1,21 @@
+name: Installer
+
+# What a school's server goes through (deploy/install/test.sh), with images built from this change.
+on:
+  pull_request:
+    branches: [main, develop]
+    paths: ["deploy/**", "portal/**", "frontend/Dockerfile", "frontend/Caddyfile", "services/*/src/main/resources/**", ".github/workflows/installer.yml"]
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: "Install and update for real"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -e SC2016,SC2046,SC2015 deploy/install/moodle deploy/install/*.sh
+      - run: docker compose -f deploy/compose.yml --profile web build
+      - run: sudo deploy/install/test.sh

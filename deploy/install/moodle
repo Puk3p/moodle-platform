@@ -1,0 +1,783 @@
+#!/usr/bin/env bash
+# Runs an installation of the platform on a server: see deploy/INSTALL.md, or `moodle help`.
+#
+# /opt/moodle/app            the installed release: compose.yml, this script, release.env (version)
+# /opt/moodle/state          the license code, and what the last update did
+# /opt/moodle/app.previous   the one before it
+# /opt/moodle/.env           this installation's settings and secrets; no release overwrites it
+# /opt/moodle/backups        `moodle backup`, and the databases as they were before each update
+#
+# An update never leaves the site on a release that does not work: it keeps the databases as they
+# were, and goes back to them and to the old release if the new one does not start. What it is doing
+# is in the journal file, so that also holds when the server loses power halfway.
+#
+# Releases come from the portal, in exchange for the license code. Every night it is told the version,
+# whether the platform works and how the last update went; nothing about the people who use it. The
+# platform itself never asks for the license: without one it keeps working, and stays as it is.
+set -euo pipefail
+
+ROOT=${MOODLE_HOME:-/opt/moodle}
+APP=$ROOT/app
+NEXT=$ROOT/app.next
+PREVIOUS=$ROOT/app.previous
+SETTINGS=$ROOT/.env
+BACKUPS=$ROOT/backups
+STATE=$ROOT/state
+JOURNAL=$STATE/update-in-progress
+COMMAND=/usr/local/bin/moodle
+UNITS=/etc/systemd/system
+KEEP_BACKUPS=5
+START_TIMEOUT=${MOODLE_START_TIMEOUT:-900}
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'Warning: %s\n' "$*" >&2; }
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "run this as root (sudo moodle ...)"; }
+need_installation() { [ -f "$STATE/installed" ] || die "the platform is not installed in $ROOT"; }
+
+# Only one command that changes the installation at a time. The lock is on a file descriptor, so it
+# survives the update handing over to the new release's script.
+lock() {
+  [ -n "${MOODLE_LOCKED:-}" ] && return 0
+  mkdir -p "$STATE"
+  exec 9>"$STATE/lock"
+  flock -n 9 || die "another moodle command is still running"
+  export MOODLE_LOCKED=1
+}
+
+# value_of NAME FILE: the value of a NAME=value line, or nothing.
+value_of() {
+  [ -f "$2" ] || return 0
+  sed -n "s/^$1=//p" "$2" | tail -n 1
+}
+
+setting() { value_of "$1" "$SETTINGS"; }
+version_in() { value_of IMAGE_TAG "$1/release.env"; }
+
+compose_in() {
+  local release=$1
+  shift
+  docker compose --env-file "$SETTINGS" --env-file "$release/release.env" \
+    -f "$release/compose.yml" --profile web "$@"
+}
+compose() { compose_in "$APP" "$@"; }
+
+# --- Settings ---------------------------------------------------------------------------------
+
+# Every password and secret that compose.yml has a development default for gets a random value, once.
+# Run on each update too: a release that adds a service brings a password this server does not have.
+add_missing_secrets() {
+  local release=$1 name
+  while read -r name; do
+    if [ -z "$(setting "$name")" ]; then
+      sed -i "/^$name=\$/d" "$SETTINGS"
+      printf '%s=%s\n' "$name" "$(openssl rand -hex 32)" >>"$SETTINGS"
+    fi
+  done < <(grep -oE '\$\{[A-Z_]+(PASSWORD|SECRET):-[^}]*dev[^}]*\}' "$release/compose.yml" |
+    sed -E 's/^\$\{([A-Z_]+):-.*/\1/' | sort -u)
+}
+
+write_settings() {
+  local address=$1 tls=$2 email=$3 password=$4
+  local private='10\.\d+\.\d+\.\d+|172\.(1[6-9]|2[0-9]|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|127\.\d+\.\d+\.\d+'
+  (
+    umask 077
+    cat >"$SETTINGS.new" <<EOF
+# Settings of this installation. After changing any: sudo moodle apply
+# Keep this file private: it holds every password. The passwords cannot be changed here afterwards.
+
+# The site's address, and its certificate: an email address for a public one (Let's Encrypt),
+# "internal" for one of this server's own (local network)
+SITE_ADDRESS=$address
+SITE_TLS=$tls
+PUBLIC_BASE_URL=https://$address
+APP_FRONTEND_URL=https://$address
+APP_CORS_ALLOWED_ORIGINS=https://$address
+
+# Password reset mail, through a Gmail account and an app password. Empty: no such mail is sent
+MAIL_USERNAME=
+MAIL_PASSWORD=
+# Sign-in with Google or Facebook. Empty: not available
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+FACEBOOK_CLIENT_ID=
+FACEBOOK_CLIENT_SECRET=
+
+# Uploads and profile pictures: local (on this server) or s3 (then the S3_ lines too)
+STORAGE_TYPE=local
+S3_BUCKET=
+S3_REGION=
+S3_ENDPOINT=
+S3_ACCESS_KEY_ID=
+S3_SECRET_ACCESS_KEY=
+
+# Memory cap per Java service
+JAVA_SERVICE_MEMORY=1g
+# When to look for a new release (moodle auto-update)
+UPDATE_TIME=02:30
+
+# --- Leave the rest as it is ---
+APP_SESSION_COOKIE_SECURE=true
+SESSION_COOKIE_NAME=__Host-mdl_session
+TRUSTED_PROXIES=$private
+IDENTITY_TRUSTED_PROXIES=$private
+FLYWAY_LOCATIONS=classpath:db/migration
+GATEWAY_HOST_PORT=8091
+FIRST_ADMIN_EMAIL=$email
+FIRST_ADMIN_PASSWORD=$password
+EOF
+    mv "$SETTINGS.new" "$SETTINGS"
+  )
+}
+
+# --- Running it -------------------------------------------------------------------------------
+
+start_all() {
+  compose up -d --no-build --remove-orphans --wait --wait-timeout "$START_TIMEOUT"
+}
+
+# Everything that changes data. MySQL stays, to be copied; Kafka has nothing to lose.
+stop_services() {
+  local services
+  services=$(compose config --services | grep -vxE 'mysql|kafka|db-init') || return 1
+  # shellcheck disable=SC2086 # one argument per service
+  compose stop --timeout 60 $services
+}
+
+# The gateway answers, and so do the services behind it: 401 is academic-service's answer to someone
+# who has not signed in.
+answers() {
+  local port code
+  port=$(setting GATEWAY_HOST_PORT)
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    "http://127.0.0.1:${port:-8080}/api/courses") || return 1
+  [ "$code" = 401 ]
+}
+
+mysql_root() {
+  # shellcheck disable=SC2016 # expanded inside the container, where the password is
+  compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec "$@"' sh "$1" -uroot "${@:2}"
+}
+
+# The dump gets its name only when it is complete, so one that exists can be relied on.
+dump_databases() {
+  local dir=$1 databases
+  databases=$(mysql_root mysql -N -e "SELECT schema_name FROM information_schema.schemata
+    WHERE schema_name NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')" |
+    tr -d '\r') || return 1
+  [ -n "$databases" ] || return 1
+  (umask 077 && mkdir -p "$dir") || return 1
+  # shellcheck disable=SC2086 # one argument per database
+  mysql_root mysqldump --single-transaction --routines --add-drop-database --databases $databases |
+    gzip >"$dir/databases.sql.gz.part" || return 1
+  mv "$dir/databases.sql.gz.part" "$dir/databases.sql.gz"
+}
+
+load_databases() {
+  gzip -dc "$1/databases.sql.gz" | mysql_root mysql
+}
+
+# Uploads, profile pictures and certificates: every volume but the servers' own.
+file_volumes() { compose config --volumes | grep -vxE 'mysql-data|kafka-data'; }
+
+# with_files ro|rw COMMAND...: runs it in a container with every such volume under /data.
+with_files() {
+  local mode=$1 volume mounts=()
+  shift
+  while read -r volume; do
+    mounts+=(-v "moodle_$volume:/data/$volume:$mode")
+  done < <(file_volumes)
+  docker run --rm -i --network none "${mounts[@]}" --entrypoint "$1" \
+    "$(value_of IMAGE_PREFIX "$APP/release.env")/web:$(version_in "$APP")" "${@:2}"
+}
+
+# --- Releases ---------------------------------------------------------------------------------
+
+fetch() { curl -fsSL --retry 3 --connect-timeout 15 --max-time 900 "$@"; }
+
+# portal PATH [CURL_OPTION...]: asks the portal, as the server of this license. What it answers, or why
+# it does not, is in $ANSWER; answer NAME is one of the NAME=value lines there.
+ANSWER=""
+portal() {
+  local url status path=$1
+  shift
+  url=$(value_of PORTAL_URL "$APP/release.env")
+  # The code through a file, not an argument: arguments are visible to every user of the server.
+  ANSWER=$(curl -sS --retry 3 --connect-timeout 15 --max-time 60 -w '\n%{http_code}' -X POST \
+    -H @<(printf 'Authorization: Bearer %s\nX-Server: %s\n' "$(cat "$STATE/license")" "$(cat "$STATE/server")") \
+    "$@" "$url$path" 2>/dev/null) || {
+    ANSWER="could not reach $url"
+    return 1
+  }
+  status=${ANSWER##*$'\n'}
+  ANSWER=${ANSWER%$'\n'*}
+  [ "$status" = 200 ]
+}
+answer() { sed -n "s/^$1=//p" <<<"$ANSWER"; }
+
+# Tells the portal how this installation is; the answer has the state of the license (state,
+# valid_until) and the latest release it can have (latest).
+report() {
+  local works=no auto=off
+  if answers; then works=yes; fi
+  if systemctl is-enabled --quiet moodle-update.timer 2>/dev/null; then auto=on; fi
+  portal /api/report -d "version=$(version_in "$APP")" -d "works=$works" -d "auto=$auto" \
+    --data-urlencode "failed=$(cat "$STATE/failed-version" 2>/dev/null)" \
+    --data-urlencode "last=$(cat "$STATE/last-update" 2>/dev/null)"
+}
+
+# newer A B: whether version A comes after B.
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+# Puts a release in $NEXT, once its checksum is right.
+download() {
+  local version=$1 file=$ROOT/download.tar.gz
+  portal /api/download -d "version=$version" || return 1
+  if ! {
+    fetch -o "$file" "$(answer bundle_url)" &&
+      printf '%s  %s\n' "$(answer bundle_sha256)" "$file" | sha256sum --quiet --strict --check &&
+      rm -rf "$NEXT" && mkdir "$NEXT" &&
+      tar -xzf "$file" --no-same-owner -C "$NEXT" &&
+      [ "$(version_in "$NEXT")" = "$version" ]
+  }; then
+    ANSWER="the download failed"
+    rm -rf "$file" "$NEXT"
+    return 1
+  fi
+  rm -f "$file"
+}
+
+# pull FOLDER: the images of the release there, with a registry password from the portal that works
+# for a few hours. Twice, for a slow connection that outlasts it: what was downloaded is kept.
+pull() {
+  local registry
+  for _ in 1 2; do
+    portal /api/download -d "version=$(version_in "$1")" || return 1
+    registry=$(answer registry)
+    answer registry_password |
+      docker login --username "$(answer registry_user)" --password-stdin "$registry" >/dev/null 2>&1 || {
+      ANSWER="$registry refused the password from the portal"
+      return 1
+    }
+    if compose_in "$1" pull --quiet; then
+      docker logout "$registry" >/dev/null
+      return 0
+    fi
+    docker logout "$registry" >/dev/null
+  done
+  ANSWER="the download failed"
+  return 1
+}
+
+install_command() {
+  install -m 755 "$APP/moodle" "$COMMAND.new" && mv "$COMMAND.new" "$COMMAND"
+}
+
+enough_disk() {
+  local dir free
+  for dir in "$ROOT" "$(docker info --format '{{.DockerRootDir}}')"; do
+    free=$(df --output=avail -BM "$dir" 2>/dev/null | tail -n 1 | tr -dc '0-9')
+    if [ -n "$free" ] && [ "$free" -lt 3000 ]; then
+      warn "only $free MB free on the disk of $dir; 3000 are needed"
+      return 1
+    fi
+  done
+}
+
+record() { printf '%s  %s\n' "$(date '+%F %H:%M')" "$*" >"$STATE/last-update"; }
+
+# Backups made before updates beyond the last few, and the images of releases before the previous.
+clean_up() {
+  local prefix current previous old image
+  find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name '*-before-*' | sort |
+    head -n "-$KEEP_BACKUPS" | while read -r old; do rm -rf "$old"; done
+  prefix=$(value_of IMAGE_PREFIX "$APP/release.env")
+  current=$(version_in "$APP")
+  previous=$(version_in "$PREVIOUS")
+  docker image ls --format '{{.Repository}}:{{.Tag}}' | while read -r image; do
+    case $image in
+      *":$current" | *":${previous:-$current}") ;;
+      "$prefix/"*) docker image rm "$image" >/dev/null 2>&1 || true ;;
+    esac
+  done
+}
+
+# --- Updating ---------------------------------------------------------------------------------
+
+cmd_update() {
+  need_root
+  need_installation
+  local again="" check="" installed latest
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --again) again=1 ;;
+      --check) check=1 ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift
+  done
+  lock
+  [ ! -f "$JOURNAL" ] || recover
+
+  installed=$(version_in "$APP")
+  if ! report; then
+    record "could not look for a new release: $ANSWER"
+    die "could not look for a new release: $ANSWER"
+  fi
+  if [ "$(answer state)" != valid ]; then
+    say "The license ended on $(answer valid_until). The platform keeps working, without new releases."
+    return 0
+  fi
+  latest=$(answer latest)
+  # Also what makes it safe to use below.
+  if ! [[ $latest =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! newer "$latest" "$installed"; then
+    say "Up to date ($installed)."
+    return 0
+  fi
+  if [ -n "$check" ]; then
+    say "$latest is available; $installed is installed."
+    return 0
+  fi
+  if [ -z "$again" ] && [ "$(cat "$STATE/failed-version" 2>/dev/null)" = "$latest" ]; then
+    say "$latest did not work here before, so it is skipped. To try again: sudo moodle update --again"
+    return 0
+  fi
+
+  say "Downloading $latest"
+  if ! enough_disk; then
+    record "$latest not installed: not enough disk space"
+    die "not enough disk space"
+  fi
+  if ! download "$latest"; then
+    record "$latest not installed: $ANSWER"
+    die "$latest could not be downloaded: $ANSWER; still on $installed"
+  fi
+  # The new release's own script takes over: it knows what the new release needs.
+  exec bash "$NEXT/moodle" install-next
+}
+
+# The second half of an update, run by the release that is being installed.
+cmd_install_next() {
+  need_root
+  need_installation
+  [ -n "${MOODLE_LOCKED:-}" ] && [ -d "$NEXT" ] || die "this is a part of \`moodle update\`"
+  local old new backup
+  old=$(version_in "$APP")
+  new=$(version_in "$NEXT")
+
+  # The site keeps running while the images download.
+  add_missing_secrets "$NEXT"
+  if ! pull "$NEXT"; then
+    record "$new not installed: its images could not be downloaded: $ANSWER"
+    die "the images of $new could not be downloaded: $ANSWER; still on $old"
+  fi
+
+  say "Installing $new; the site is unavailable for a few minutes"
+  backup=$BACKUPS/$(date +%Y%m%d-%H%M%S)-before-$new
+  printf 'OLD=%s\nNEW=%s\nBACKUP=%s\n' "$old" "$new" "$backup" >"$JOURNAL"
+  sync "$JOURNAL"
+  if stop_services && dump_databases "$backup" && switch_release && start_all && answers; then
+    rm -f "$JOURNAL" "$STATE/failed-version"
+    record "$old -> $new"
+    clean_up
+    report || true
+    say "Now on $new."
+  else
+    go_back
+    report || true
+    die "$new did not start, so the site is back on $old. What happened: $STATE/failed-$new.log"
+  fi
+}
+
+switch_release() {
+  rm -rf "$PREVIOUS" && mv "$APP" "$PREVIOUS" && mv "$NEXT" "$APP" && install_command && sync
+}
+
+# Undoes the update in the journal, however far it got.
+go_back() {
+  local old new backup
+  old=$(value_of OLD "$JOURNAL")
+  new=$(value_of NEW "$JOURNAL")
+  backup=$(value_of BACKUP "$JOURNAL")
+  say "Going back to $old"
+  if [ "$(version_in "$APP")" = "$new" ]; then
+    compose ps --all >"$STATE/failed-$new.log" 2>&1 || true
+    compose logs --no-color --tail 300 >>"$STATE/failed-$new.log" 2>&1 || true
+    compose down --remove-orphans --timeout 60 || true
+  fi
+  if [ "$(version_in "$APP")" != "$old" ]; then
+    [ "$(version_in "$PREVIOUS")" = "$old" ] || die "$old is not in $PREVIOUS any more"
+    rm -rf "$APP"
+    mv "$PREVIOUS" "$APP"
+    install_command
+  fi
+  # A dump means the new release may have run, and changed the databases.
+  if [ -f "$backup/databases.sql.gz" ]; then
+    stop_services || true
+    compose up -d --no-build --wait --wait-timeout "$START_TIMEOUT" mysql
+    load_databases "$backup" || die "the databases could not be put back; they are in $backup"
+  fi
+  start_all || die "$old did not start either; see: moodle logs"
+  answers || warn "$old started, but does not answer as it should; see: moodle logs"
+  printf '%s\n' "$new" >"$STATE/failed-version"
+  rm -rf "$NEXT"
+  rm -f "$JOURNAL"
+  record "$new did not start; still on $old"
+}
+
+recover() {
+  say "An update was interrupted."
+  go_back
+  # It was interrupted, not refused: worth another try.
+  rm -f "$STATE/failed-version"
+  record "the update to a new release was interrupted; still on $(version_in "$APP")"
+}
+
+# Run when the server starts, if an update was running when it stopped.
+cmd_recover() {
+  need_root
+  need_installation
+  lock
+  if [ -f "$JOURNAL" ]; then recover; else say "Nothing to recover."; fi
+}
+
+write_units() {
+  cat >"$UNITS/moodle-update.service" <<EOF
+[Unit]
+Description=Update the Moodle platform
+Wants=network-online.target
+After=network-online.target docker.service moodle-recover.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$COMMAND update
+EOF
+  # Persistent: a server that was off at that hour looks for the update when it starts.
+  cat >"$UNITS/moodle-update.timer" <<EOF
+[Unit]
+Description=Look for a new release of the Moodle platform every night
+
+[Timer]
+OnCalendar=*-*-* $1:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  cat >"$UNITS/moodle-recover.service" <<EOF
+[Unit]
+Description=Undo an update of the Moodle platform that was interrupted
+ConditionPathExists=$JOURNAL
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$COMMAND recover
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --quiet moodle-recover.service
+}
+
+cmd_auto_update() {
+  need_root
+  need_installation
+  local time
+  time=$(setting UPDATE_TIME)
+  case ${1:-} in
+    off)
+      systemctl disable --quiet --now moodle-update.timer
+      report || true
+      say "Automatic updates are off. To update by hand: sudo moodle update"
+      return 0
+      ;;
+    on) ;;
+    [0-9][0-9]:[0-9][0-9])
+      [[ $1 =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "$1 is not a time of day"
+      time=$1
+      sed -i '/^UPDATE_TIME=/d' "$SETTINGS"
+      printf 'UPDATE_TIME=%s\n' "$time" >>"$SETTINGS"
+      ;;
+    *) die "usage: moodle auto-update on|off|HH:MM" ;;
+  esac
+  write_units "${time:-02:30}"
+  systemctl enable --quiet --now moodle-update.timer
+  systemctl restart moodle-update.timer
+  report || true
+  say "The platform updates itself every night, within 20 minutes after ${time:-02:30}."
+}
+
+# --- Installing -------------------------------------------------------------------------------
+
+ask() {
+  local answer
+  # The installer itself comes through standard input (curl | bash), so ask on the terminal.
+  { : </dev/tty; } 2>/dev/null || die "no terminal to ask on; give the options instead (--address, --email)"
+  read -r -p "$1${2:+ [$2]}: " answer </dev/tty
+  printf '%s' "${answer:-${2:-}}"
+}
+
+port_free() {
+  command -v ss >/dev/null || return 0
+  [ -z "$(ss -Hltn "sport = :$1")" ]
+}
+
+cmd_setup() {
+  need_root
+  local address="" email="" tls="" auto=1 password
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --address) address=${2:?--address needs a value} && shift ;;
+      --email) email=${2:?--email needs a value} && shift ;;
+      --local) tls=internal ;;
+      --no-auto-update) auto="" ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift
+  done
+  [ ! -f "$STATE/installed" ] || die "already installed; to update: sudo moodle update"
+  lock
+
+  # A second run after a failed one keeps the settings: the databases already have their passwords.
+  if [ ! -f "$SETTINGS" ]; then
+    if docker volume inspect moodle_mysql-data >/dev/null 2>&1; then
+      die "this server already has the platform's data (Docker volume moodle_mysql-data) from another installation"
+    fi
+    if [ -z "$address" ]; then
+      say "The site's address: a domain that points to this server (moodle.school.ro), or this"
+      say "server's address in the local network."
+      address=$(ask "Address" "$(hostname -I 2>/dev/null | awk '{print $1}')")
+    fi
+    address=$(printf '%s' "$address" | tr '[:upper:]' '[:lower:]')
+    [[ $address =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+      die "'$address' is not a domain or an address (write it without https://)"
+    [ -n "$email" ] || email=$(ask "Email of the administrator (to sign in with)" "")
+    [[ $email =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || die "'$email' is not an email address"
+    # Nobody issues public certificates for bare addresses or names without a dot.
+    if [[ $address =~ ^[0-9.]+$ || $address != *.* || $address =~ \.(local|lan|home|internal|test)$ ]]; then
+      tls=internal
+    fi
+    password=$(openssl rand -hex 8)
+    write_settings "$address" "${tls:-$email}" "$email" "${password:0:4}-${password:4:4}-${password:8:4}-a${password:12:4}7"
+  fi
+  address=$(setting SITE_ADDRESS)
+  if [ -z "$(compose ps --quiet web 2>/dev/null)" ]; then
+    if ! port_free 80 || ! port_free 443; then
+      die "another web server uses port 80 or 443 on this server; stop it first (ss -ltnp shows which)"
+    fi
+  fi
+
+  add_missing_secrets "$APP"
+  say "Downloading the platform (about 1.5 GB the first time)"
+  pull "$APP" || die "the images could not be downloaded: $ANSWER"
+  say "Starting it; the first start takes a few minutes"
+  if ! start_all || ! answers; then
+    die "the platform did not start. See: sudo moodle logs. To try again, run the installer again"
+  fi
+
+  email=$(setting FIRST_ADMIN_EMAIL)
+  password=$(setting FIRST_ADMIN_PASSWORD)
+  install_command
+  date '+%F %H:%M' >"$STATE/installed"
+  write_units "$(setting UPDATE_TIME)"
+  if [ -n "$auto" ]; then cmd_auto_update on; else report || true; fi
+
+  say ""
+  say "The platform $(version_in "$APP") is running at https://$address"
+  say ""
+  say "  Administrator:  $email"
+  say "  Password:       $password"
+  say ""
+  say "Write the password down now and change it after signing in: it is not shown again."
+  sed -i '/^FIRST_ADMIN_/d' "$SETTINGS"
+  if [ "$(setting SITE_TLS)" = internal ]; then
+    say "Browsers warn about the certificate until it is installed on each computer:"
+    say "  sudo moodle certificate > moodle.crt"
+  elif ! curl -s -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors --max-time 60 "https://$address/"; then
+    warn "https://$address does not work yet. Check that the domain points to this server and that"
+    warn "ports 80 and 443 are open; the certificate is then obtained by itself."
+  fi
+}
+
+# --- Everything else --------------------------------------------------------------------------
+
+cmd_status() {
+  need_root
+  need_installation
+  local latest
+  say "Version:       $(version_in "$APP")"
+  if report; then
+    latest=$(answer latest)
+    if [ -n "$latest" ] && newer "$latest" "$(version_in "$APP")"; then say "Available:     $latest"; fi
+    say "License:       $(answer state), until $(answer valid_until)"
+  else
+    say "License:       could not be checked: $ANSWER"
+  fi
+  say "Address:       https://$(setting SITE_ADDRESS)"
+  if answers; then say "Works:         yes"; else say "Works:         no (sudo moodle logs)"; fi
+  if systemctl is-enabled --quiet moodle-update.timer 2>/dev/null; then
+    say "Next update:   $(systemctl show moodle-update.timer --property NextElapseUSecRealtime --value)"
+  else
+    say "Next update:   automatic updates are off"
+  fi
+  say "Last update:   $(cat "$STATE/last-update" 2>/dev/null || echo none)"
+  say "Last backup:   $(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d ! -name '*-before-*' 2>/dev/null | sort | tail -n 1 | grep . || echo "none (sudo moodle backup)")"
+  say ""
+  compose ps --all --format 'table {{.Service}}\t{{.Status}}'
+}
+
+cmd_backup() {
+  need_root
+  need_installation
+  lock
+  local dir
+  dir=$BACKUPS/$(date +%Y%m%d-%H%M%S)
+  dump_databases "$dir" || die "the databases could not be copied"
+  if ! with_files ro tar -C /data -cf - . | gzip >"$dir/files.tar.gz.part"; then
+    die "the files could not be copied"
+  fi
+  mv "$dir/files.tar.gz.part" "$dir/files.tar.gz"
+  install -m 600 "$SETTINGS" "$dir/settings.env"
+  say "Saved in $dir ($(du -sh "$dir" | cut -f 1)). Copy it to another computer: a backup on the"
+  say "same disk is lost with it. It holds passwords and personal data."
+}
+
+cmd_restore() {
+  need_root
+  need_installation
+  local dir=${1:-} yes=${2:-} answer
+  [ -n "$dir" ] || die "usage: moodle restore BACKUP_FOLDER"
+  dir=$(cd "$dir" 2>/dev/null && pwd) || die "there is no folder $1"
+  gzip -t "$dir/databases.sql.gz" || die "$dir has no usable databases.sql.gz"
+  [ ! -f "$dir/files.tar.gz" ] || gzip -t "$dir/files.tar.gz" || die "$dir/files.tar.gz is damaged"
+  if [ "$yes" != --yes ]; then
+    say "Everything on the platform now is replaced by what is in $dir."
+    answer=$(ask "Type yes to go on" "")
+    [ "$answer" = yes ] || die "nothing was changed"
+  fi
+  lock
+  stop_services
+  load_databases "$dir" || die "the databases could not be loaded from $dir"
+  if [ -f "$dir/files.tar.gz" ]; then
+    # shellcheck disable=SC2016 # expanded inside the container
+    gzip -dc "$dir/files.tar.gz" | with_files rw sh -c \
+      'for d in /data/*; do find "$d" -mindepth 1 -delete || exit 1; done; tar -xf - -C /data' ||
+      die "the files could not be restored from $dir"
+  fi
+  start_all || die "the platform did not start; see: moodle logs"
+  say "Restored from $dir."
+}
+
+cmd_role() {
+  need_root
+  need_installation
+  local email role known
+  email=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')
+  role=$(printf '%s' "${2:-}" | tr '[:lower:]' '[:upper:]')
+  [[ $role =~ ^(TEACHER|STUDENT)$ ]] || die "usage: moodle role EMAIL teacher|student"
+  # Also what makes it safe to put in the statements below.
+  [[ $email =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+$ ]] || die "'$email' is not an email address"
+  known=$(mysql_root mysql -N identity -e "SELECT COALESCE(GROUP_CONCAT(r.role), 'NONE') FROM users u
+    LEFT JOIN user_roles r ON r.user_id = u.id WHERE u.email = '$email' GROUP BY u.id")
+  [ -n "$known" ] || die "nobody registered with $email; they must create their account first"
+  [[ $known != *ADMIN* ]] || die "$email is an administrator"
+  # A teacher is in no class, as when an administrator does this on the site.
+  mysql_root mysql identity -e "START TRANSACTION;
+    UPDATE users SET class_id = NULL WHERE email = '$email' AND '$role' = 'TEACHER';
+    DELETE r FROM user_roles r JOIN users u ON u.id = r.user_id WHERE u.email = '$email';
+    INSERT INTO user_roles (user_id, role) SELECT id, '$role' FROM users WHERE email = '$email';
+    COMMIT"
+  say "$email is now a ${role,,}, from their next page (within a minute)."
+}
+
+cmd_license() {
+  need_root
+  need_installation
+  lock
+  local old
+  if [ -n "${1:-}" ]; then
+    old=$(cat "$STATE/license")
+    (umask 077 && printf '%s\n' "$1" >"$STATE/license")
+    if ! report; then
+      printf '%s\n' "$old" >"$STATE/license"
+      die "the license was not changed: $ANSWER"
+    fi
+  else
+    report || die "$ANSWER"
+  fi
+  say "License ending in $(tail -c 6 "$STATE/license"): $(answer state), until $(answer valid_until)."
+}
+
+cmd_apply() {
+  need_root
+  need_installation
+  lock
+  start_all || die "the platform did not start with these settings; see: moodle logs"
+  say "The settings in $SETTINGS are in use."
+}
+
+cmd_logs() {
+  need_root
+  compose logs --tail 200 "$@"
+}
+
+cmd_certificate() {
+  need_root
+  need_installation
+  [ "$(setting SITE_TLS)" = internal ] || die "this site has a public certificate; there is nothing to install"
+  compose exec -T web cat /data/caddy/pki/authorities/local/root.crt
+}
+
+cmd_help() {
+  cat <<EOF
+Usage: sudo moodle COMMAND
+
+  status                        version, address, whether it works, next update
+  update [--check|--again]      install the latest release now (or only look; or retry a failed one)
+  auto-update on|off|HH:MM      update by itself every night, at that hour
+  license [CODE]                until when the license is valid; or use another code
+  role EMAIL teacher|student    make a registered user a teacher, or a student again
+  backup                        save the databases, files and settings
+  restore FOLDER                put a backup back
+  apply                         use the settings changed in $SETTINGS
+  logs [SERVICE]                the latest messages of the services
+  certificate                   this server's certificate authority, to install on computers
+EOF
+}
+
+main() {
+  local command=${1:-help}
+  [ $# -eq 0 ] || shift
+  case $command in
+    setup) cmd_setup "$@" ;;
+    update) cmd_update "$@" ;;
+    install-next) cmd_install_next "$@" ;;
+    recover) cmd_recover "$@" ;;
+    auto-update) cmd_auto_update "$@" ;;
+    status) cmd_status "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    license) cmd_license "$@" ;;
+    role) cmd_role "$@" ;;
+    apply) cmd_apply "$@" ;;
+    logs) cmd_logs "$@" ;;
+    certificate) cmd_certificate "$@" ;;
+    help | -h | --help) cmd_help ;;
+    *)
+      cmd_help >&2
+      die "unknown command $command"
+      ;;
+  esac
+}
+
+# On one line, so that bash has read all of it before an update replaces this file.
+main "$@"; exit
