@@ -142,8 +142,8 @@ expect "nightly updates are on" enabled "$(systemctl is-enabled moodle-update.ti
 expect "a second install is refused" 1 "$(bash "$releases/v99.0.0/install.sh" >/dev/null 2>&1; echo $?)"
 expect "the license is private" "600 700" "$(stat -c %a /opt/moodle/state/license /opt/moodle/state | tr '\n' ' ' | sed 's/ $//')"
 expect "the registry password is not kept" 0 "$(grep -c localhost:5000 /root/.docker/config.json || true)"
-expect "the portal knows the version" 1 "$(owner GET "$school" | grep -c '<dd>v99.0.0</dd>')"
-expect "and that it works, and updates itself" 2 "$(owner GET "$school" | grep -cE '<dd>(funcționează|pornite)</dd>')"
+expect "the portal knows the version" 1 "$(owner GET "$school" | grep -c '<dd>99.0.0</dd>')"
+expect "and that it works, and updates itself" 2 "$(owner GET "$school" | grep -cE '<dd>(Funcționează|Pornite)</dd>')"
 expect "the license works on this server only" 409 "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $code" -H "X-Server: $(openssl rand -hex 16)" "$portal/api/download")"
 
 step "Using it"
@@ -175,7 +175,7 @@ expect "but the platform keeps working" 401 "$(rm -f "$work/cookies"; request GE
 license 2099-12-31
 systemctl start moodle-update.service
 expect "renewed, the new release runs" v99.1.0 "$(running)"
-expect "and the portal knows" 1 "$(owner GET "$school" | grep -c 'v99.0.0 → v99.1.0')"
+expect "and the portal knows" 1 "$(owner GET "$school" | grep -c 'De la 99.0.0 la 99.1.0')"
 cp "$work/admin-cookies" "$work/cookies"
 expect "nobody is signed out, nothing is lost" 1 "$(has_class)"
 
@@ -190,7 +190,7 @@ tail -n 3 "$work/broken.log"
 expect "the previous release runs" v99.1.0 "$(running)"
 expect "with the databases as they were" 1 "$(has_class)"
 expect "completely" 0 "$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'left_behind'")"
-expect "the portal knows it failed" 1 "$(owner GET "$school" | grep -c 'Actualizarea la v99.2.0 nu a mers; a rămas pe v99.1.0')"
+expect "the portal knows it failed" 1 "$(owner GET "$school" | grep -c '<h3>Actualizarea la 99.2.0 nu a mers; a rămas pe 99.1.0')"
 moodle update | tee "$work/again.log"
 expect "it is not tried again every night" 1 "$(grep -c 'did not work here before' "$work/again.log")"
 
