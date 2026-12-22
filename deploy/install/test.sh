@@ -136,6 +136,7 @@ expect "no sample data" 0 "$(sql 'SELECT (SELECT COUNT(*) FROM academic.courses)
 expect "no development secrets" 0 "$(docker inspect $(docker ps -q --filter label=com.docker.compose.project=moodle) --format '{{json .Config.Env}}' | grep -cE 'dev-secret|-dev"|local-dev' || true)"
 expect "the password is not kept" 0 "$(grep -c "$password" /opt/moodle/.env || true)"
 expect "the settings are private" 600 "$(stat -c %a /opt/moodle/.env)"
+expect "only root can change the installation" "755 755" "$(stat -c %a /opt/moodle /opt/moodle/app | tr '\n' ' ' | sed 's/ $//')"
 expect "only the web server is public" "443 80" "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=moodle | grep -oE '0\.0\.0\.0:[0-9]+' | cut -d: -f2 | sort | tr '\n' ' ' | sed 's/ $//')"
 expect "nightly updates are on" enabled "$(systemctl is-enabled moodle-update.timer)"
 expect "a second install is refused" 1 "$(bash "$releases/v99.0.0/install.sh" >/dev/null 2>&1; echo $?)"

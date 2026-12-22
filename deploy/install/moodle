@@ -86,6 +86,7 @@ write_settings() {
   local private='10\.\d+\.\d+\.\d+|172\.(1[6-9]|2[0-9]|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|127\.\d+\.\d+\.\d+'
   (
     umask 077
+    install -m 600 /dev/null "$SETTINGS.new"
     cat >"$SETTINGS.new" <<EOF
 # Settings of this installation. After changing any: sudo moodle apply
 # Keep this file private: it holds every password. The passwords cannot be changed here afterwards.
