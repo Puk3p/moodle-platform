@@ -3,7 +3,7 @@
 Quizzes (authoring, attempts, timing, scoring, results), proctoring reports and the question bank.
 
 - **Port:** 8084
-- **Database:** `assessment` (Flyway migrations in `src/main/resources/db/migration`)
+- **Database:** `assessment` (Flyway migrations in `src/main/resources/db/migration`, sample data in `db/samples`)
 - **Owns:** quizzes, questions and options, attempts and responses, extra attempts, proctor events, question bank (categories, tags, questions); question images in `uploads/`
 
 ## API
@@ -53,10 +53,12 @@ Environment variables (defaults suit local development):
 |---|---|---|
 | `DB_URL, DB_USERNAME, DB_PASSWORD` |  | Its own MySQL database |
 | `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 | Kafka |
+| `FLYWAY_LOCATIONS` | with samples | `classpath:db/migration` leaves out the sample data; choose it before the first start and keep it |
 | `IDENTITY_URL` | http://localhost:8083 | identity-service: token endpoint, JWKS, directory |
 | `INTERNAL_CLIENT_SECRET` |  | This service's secret at identity-service's token endpoint |
 | `ACADEMIC_URL` | http://localhost:8081 | academic-service |
-| `UPLOADS_DIR` | uploads | Question images |
+| `STORAGE_TYPE` | local | `local`: question images on disk; `s3`: in an S3 bucket (`S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) |
+| `UPLOADS_DIR` | uploads | Where, with `local` |
 | `PORT` | 8084 |  |
 
 ## Build, test, run

@@ -1,21 +1,12 @@
 package moodlev2.academic.shared;
 
-import jakarta.annotation.PostConstruct;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.MalformedURLException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Set;
 import java.util.UUID;
+import moodlev2.academic.infrastructure.storage.FileStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.UrlResource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -38,28 +29,12 @@ public class FileStorageService {
 
     private static final long MAX_FILE_SIZE_BYTES = 50L * 1024 * 1024;
 
-    private final Path fileStorageLocation;
+    private static final String URL_PREFIX = "/uploads/";
 
-    public FileStorageService() {
-        this("uploads");
-    }
+    private final FileStore store;
 
-    /**
-     * @param directory where uploads are kept; relative paths resolve against the working directory
-     */
-    @Autowired
-    public FileStorageService(@Value("${app.uploads.dir:uploads}") String directory) {
-        this.fileStorageLocation = Paths.get(directory).toAbsolutePath().normalize();
-    }
-
-    @PostConstruct
-    void init() {
-        try {
-            Files.createDirectories(this.fileStorageLocation);
-        } catch (IOException ex) {
-            throw new IllegalStateException(
-                    "Could not create the directory where the uploaded files will be stored.", ex);
-        }
+    public FileStorageService(FileStore store) {
+        this.store = store;
     }
 
     public String storeFile(MultipartFile file) {
@@ -81,68 +56,32 @@ public class FileStorageService {
         // A random prefix removes any control the uploader has over the on-disk name.
         String fileName = UUID.randomUUID() + "_" + originalFileName;
 
-        if (originalFileName.contains("..")) {
+        if (originalFileName.contains("..") || originalFileName.contains("/")) {
             throw new IllegalArgumentException(
                     "Filename contains an invalid path sequence: " + originalFileName);
         }
 
-        Path targetLocation = this.fileStorageLocation.resolve(fileName).normalize();
-        if (!targetLocation.startsWith(this.fileStorageLocation)) {
-            throw new IllegalArgumentException("Resolved path escapes the storage directory.");
-        }
-
-        try (InputStream in = file.getInputStream()) {
-            Files.copy(in, targetLocation, StandardCopyOption.REPLACE_EXISTING);
-            return "/uploads/" + fileName;
+        try {
+            store.write(fileName, file);
+            return URL_PREFIX + fileName;
         } catch (IOException ex) {
-            // A copy that dies half way (client disconnect, disk full) must not leave a partial
-            // file behind that nothing refers to.
-            try {
-                Files.deleteIfExists(targetLocation);
-            } catch (IOException cleanup) {
-                ex.addSuppressed(cleanup);
-            }
             throw new IllegalStateException("Could not store file. Please try again.", ex);
         }
     }
 
     public Resource loadFileAsResource(String fileName) {
-        try {
-            Path filePath = this.fileStorageLocation.resolve(fileName).normalize();
-
-            // Reject any path that, once normalised, points outside the uploads directory. This
-            // blocks traversal attempts such as "../../etc/passwd" reaching the download endpoint.
-            if (!filePath.startsWith(this.fileStorageLocation)) {
-                throw new IllegalArgumentException("Invalid file path.");
-            }
-
-            Resource resource = new UrlResource(filePath.toUri());
-            if (resource.exists() && resource.isReadable()) {
-                return resource;
-            } else {
-                throw new IllegalArgumentException("File not found " + fileName);
-            }
-        } catch (MalformedURLException ex) {
-            throw new IllegalArgumentException("File not found " + fileName, ex);
-        }
+        return store.open(fileName);
     }
 
     public void deleteFile(String fileUrl) {
-        if (fileUrl == null || !fileUrl.startsWith("/uploads/")) {
+        if (fileUrl == null || !fileUrl.startsWith(URL_PREFIX)) {
             return;
         }
 
         try {
-            String fileName = fileUrl.substring("/uploads/".length());
-            Path filePath = this.fileStorageLocation.resolve(fileName).normalize();
-
-            if (!filePath.startsWith(this.fileStorageLocation)) {
-                return;
-            }
-
-            Files.deleteIfExists(filePath);
-        } catch (IOException ex) {
-            log.warn("Could not delete file: {}", fileUrl);
+            store.delete(fileUrl.substring(URL_PREFIX.length()));
+        } catch (IOException | IllegalArgumentException ex) {
+            log.warn("Could not delete file: {}", fileUrl, ex);
         }
     }
 

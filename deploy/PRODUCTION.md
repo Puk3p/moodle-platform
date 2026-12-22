@@ -5,7 +5,7 @@ A one-time cutover, run by hand on the VPS. Afterwards every push to `main` depl
 |  | Before | After |
 |---|---|---|
 | API on `127.0.0.1:8091` | one jar, `systemd moodle-backend.service` | the gateway container |
-| Code | `/opt/moodle-platform/app.jar` | images `ghcr.io/<owner>/moodle/<service>:<commit>` |
+| Code | `/opt/moodle-platform/app.jar` | images `ghcr.io/<owner>/moodle/<service>:<commit>` (`moodle-site/` once the repository is private) |
 | Database | `moodle` on the VPS's MySQL/MariaDB | one database per service in a MySQL 8 container |
 | Secrets | SSM `/config/app/` → `/opt/moodle-platform/.env` | SSM `/config/platform/` → `/opt/moodle-platform/deploy/.env` |
 | nginx | `/api`, `/ws`, `/oauth2`, `/login/oauth2` → `127.0.0.1:8091` | unchanged |
@@ -32,6 +32,11 @@ Docker Engine with the Compose plugin, from docs.docker.com/engine/install (Ubun
 
 ## 3. Secrets in SSM
 
+Without an AWS account, skip this step: set the repository variable `SECRETS_SOURCE` = `file`, write
+the variables below as `NAME=value` lines in `/opt/moodle-platform/deploy/.env` (start from
+`.env.example`, `chmod 600`), and in step 5 skip the `aws` command. Deploys then keep that file and
+only change its image lines.
+
 One SecureString parameter per variable under `/config/platform/`; the parameter's last path segment
 is the variable name, as under `/config/app/` today:
 
@@ -51,6 +56,7 @@ aws ssm put-parameter --region eu-north-1 --type SecureString \
 | `TRUSTED_PROXIES` | `127\.0\.0\.1\|172\.(1[6-9]\|2[0-9]\|3[01])\..*` (nginx reaches the gateway through Docker's bridge) |
 | `IDENTITY_TRUSTED_PROXIES` | `10\.\d+\.\d+\.\d+\|172\.(1[6-9]\|2[0-9]\|3[01])\.\d+\.\d+\|192\.168\.\d+\.\d+\|127\.\d+\.\d+\.\d+` |
 | `GATEWAY_HOST_PORT` | `8091` |
+| `STORAGE_TYPE`, `S3_*` | only to keep uploads in S3; see "With or without AWS" in the README |
 
 Without the two `*_TRUSTED_PROXIES` the local-development default applies, which believes any
 client's `X-Forwarded-For` and so lets anyone sidestep the per-address sign-in rate limit.

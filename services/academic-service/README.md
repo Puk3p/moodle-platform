@@ -3,7 +3,7 @@
 Courses, their modules and resources, assignments and submissions, announcements, and who belongs to which course (enrolled directly, or through an assigned class). It also serves the profile page, which lists the courses someone takes or teaches.
 
 - **Port:** 8081
-- **Database:** `academic` (Flyway migrations in `src/main/resources/db/migration`)
+- **Database:** `academic` (Flyway migrations in `src/main/resources/db/migration`, sample data in `db/samples`)
 - **Owns:** courses, course classes, enrollments, modules, module items, announcements, assignment submissions; uploaded files in `uploads/`
 
 ## API
@@ -55,10 +55,12 @@ Environment variables (defaults suit local development):
 |---|---|---|
 | `DB_URL, DB_USERNAME, DB_PASSWORD` |  | Its own MySQL database |
 | `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 | Kafka |
+| `FLYWAY_LOCATIONS` | with samples | `classpath:db/migration` leaves out the sample data; choose it before the first start and keep it |
 | `IDENTITY_URL` | http://localhost:8083 | identity-service: token endpoint, JWKS, directory |
 | `INTERNAL_CLIENT_SECRET` |  | This service's secret at identity-service's token endpoint |
 | `PROGRESS_URL` | http://localhost:8085 | progress-service |
 | `ASSESSMENT_URL` | http://localhost:8084 | assessment-service |
+| `STORAGE_TYPE` | local | `local`: uploads on disk; `s3`: in an S3 bucket (`S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) |
 | `SPRINGDOC_ENABLED` | false | Swagger UI (admins only) |
 | `PORT` | 8081 |  |
 

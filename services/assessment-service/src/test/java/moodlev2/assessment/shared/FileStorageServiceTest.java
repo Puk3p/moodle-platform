@@ -8,21 +8,21 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Stream;
+import moodlev2.assessment.infrastructure.storage.LocalFileStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.util.ReflectionTestUtils;
 
 class FileStorageServiceTest {
 
     @TempDir Path dir;
 
-    private final FileStorageService storage = new FileStorageService();
+    private FileStorageService storage;
 
     @BeforeEach
     void setUp() {
-        ReflectionTestUtils.setField(storage, "fileStorageLocation", dir.toAbsolutePath());
+        storage = new FileStorageService(new LocalFileStore(dir.toString()));
     }
 
     private long filesOnDisk() throws IOException {
@@ -67,6 +67,37 @@ class FileStorageServiceTest {
                                 storage.storeFile(
                                         new MockMultipartFile(
                                                 "file", "page.html", "text/html", new byte[] {1})))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(filesOnDisk()).isZero();
+    }
+
+    @Test
+    void aStoredFileOpensByNameAndNothingOutsideTheDirectoryDoes() throws IOException {
+        String url =
+                storage.storeFile(
+                        new MockMultipartFile(
+                                "file", "notes.pdf", "application/pdf", new byte[] {1, 2}));
+
+        assertThat(
+                        storage.loadFileAsResource(url.substring("/uploads/".length()))
+                                .getContentAsByteArray())
+                .containsExactly(1, 2);
+        for (String name : new String[] {"missing.pdf", "../../etc/passwd", "."}) {
+            assertThatThrownBy(() -> storage.loadFileAsResource(name))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void aNameWithAFolderInItIsRejected() throws IOException {
+        assertThatThrownBy(
+                        () ->
+                                storage.storeFile(
+                                        new MockMultipartFile(
+                                                "file",
+                                                "folder/notes.pdf",
+                                                "application/pdf",
+                                                new byte[] {1})))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(filesOnDisk()).isZero();
     }
