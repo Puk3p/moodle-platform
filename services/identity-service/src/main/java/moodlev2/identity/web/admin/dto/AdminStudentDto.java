@@ -1,5 +1,12 @@
 package moodlev2.identity.web.admin.dto;
 
+import moodlev2.identity.api.Role;
+
+/**
+ * A student or teacher account, as the admin screen lists it.
+ *
+ * @param role {@code STUDENT} or {@code TEACHER}
+ */
 public record AdminStudentDto(
         Long id,
         String firstName,
@@ -7,4 +14,5 @@ public record AdminStudentDto(
         String email,
         String className,
         Long classId,
-        boolean twoFaEnabled) {}
+        boolean twoFaEnabled,
+        Role role) {}

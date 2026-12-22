@@ -11,11 +11,13 @@ The backend is a set of **microservices**: five Spring Boot applications, each w
 - [Tech Stack](#tech-stack)
 - [Project Structure](#project-structure)
 - [Features](#features)
+- [Installing at a School](#installing-at-a-school)
 - [Prerequisites](#prerequisites)
 - [Getting Started](#getting-started)
   - [The platform (Docker Compose)](#the-platform-docker-compose)
   - [Frontend](#frontend-setup)
 - [Environment Variables](#environment-variables)
+- [With or without AWS](#with-or-without-aws)
 - [Database](#database)
 - [API Overview](#api-overview)
 - [Architecture](#architecture)
@@ -59,10 +61,12 @@ moodle-platform/
 ├── edge/gateway/                 # :8080 The only public entry point: routing, session → token, CSRF, CORS
 ├── e2e/                          # End-to-end tests against the running stack (-Pe2e)
 ├── deploy/
-│   ├── compose.yml               # The whole platform: MySQL, Kafka, the services, the gateway
+│   ├── compose.yml               # The whole platform: MySQL, Kafka, the services, the gateway (and web, for schools)
 │   ├── .env.example              # Production settings
+│   ├── INSTALL.md, install/      # Installer and nightly updates for a school's server
 │   ├── mysql/init/               # One database and account per service
 │   └── data-moves/               # One-time SQL to move an existing monolith's data
+├── portal/                       # Schools' portal: licenses and releases (AWS Lambda), separate from the platform
 ├── frontend/                     # Angular SPA (+ Chrome Extension manifest)
 └── scripts/                      # Git hook setup, developer helpers (hash-password.js)
 ```
@@ -148,7 +152,7 @@ services/<name>/
 - Revoke individual or all other sessions
 
 ### Admin Panel
-- Manage users and students
+- Manage student and teacher accounts; make a registered user a teacher, or a student again
 - Manage classes
 - Gradebook administration
 - Course creation
@@ -156,6 +160,14 @@ services/<name>/
 ### Chrome Extension
 - Manifest V3 browser extension bundled with the frontend
 - Enhances the Moodle experience with additional tools
+
+---
+
+## Installing at a School
+
+On an Ubuntu or Debian server, one command and a license code install the platform with HTTPS and an administrator account, and it then updates itself at night. [deploy/INSTALL.md](deploy/INSTALL.md) has the requirements, updates, backups, and how to publish a release.
+
+Licenses, versions and the state of every school are on the schools' portal, a small application on AWS: [portal/README.md](portal/README.md). Only the portal needs AWS; the schools do not. The rest of this page is for developers.
 
 ---
 
@@ -221,6 +233,56 @@ Moving an existing single-database installation over: start the stack, then run 
 | `PUBLIC_BASE_URL`, `APP_FRONTEND_URL`, `APP_CORS_ALLOWED_ORIGINS` | Public URLs (OAuth redirects, reset links, CORS) |
 | `GOOGLE_CLIENT_ID` / `_SECRET`, `FACEBOOK_CLIENT_ID` / `_SECRET` | OAuth2 sign-in |
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP (password reset mail) |
+| `STORAGE_TYPE`, `S3_*` | Where uploads and profile pictures are kept; see below |
+| `FLYWAY_LOCATIONS` | `classpath:db/migration` starts without the sample accounts and courses; set it before the first start and keep it |
+| `FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD` | The administrator to create when there is none |
+
+---
+
+## With or without AWS
+
+The platform needs no AWS account. Two things can use one, each chosen on its own:
+
+| | Without AWS (free) | With AWS |
+|---|---|---|
+| Uploads and profile pictures | `STORAGE_TYPE=local` (the default): on the server, in Docker volumes | `STORAGE_TYPE=s3`: in a private S3 bucket |
+| Secrets, when deploying with GitHub Actions | repository variable `SECRETS_SOURCE=file`: `deploy/.env` on the server, written by hand | `SECRETS_SOURCE` not set (the default): SSM Parameter Store |
+
+With `local`, the files live only on that server: back up its Docker volumes together with the database.
+
+### Keeping files in S3
+
+1. Create a bucket for this installation alone (the services clean up files in it they do not know), with public access blocked, as S3 does by default. Browsers never reach it: downloads still go through the services, which check who may have them.
+2. Create an IAM user with an access key and only this policy:
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::BUCKET"},
+       {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": "arn:aws:s3:::BUCKET/*"}
+     ]
+   }
+   ```
+3. Set in `deploy/.env` (or in SSM):
+   ```bash
+   STORAGE_TYPE=s3
+   S3_BUCKET=BUCKET
+   S3_REGION=eu-north-1
+   S3_ACCESS_KEY_ID=...
+   S3_SECRET_ACCESS_KEY=...
+   ```
+   For another S3-compatible server, also set `S3_ENDPOINT` to its URL. A wrong setting stops the services at startup, with the reason in their log.
+
+The choice applies to new and existing files alike, so when changing it on a running installation, copy the files first. File names are the same on both sides:
+
+```bash
+cd /var/lib/docker/volumes
+aws s3 sync moodle_academic-uploads/_data s3://BUCKET/academic-uploads/
+aws s3 sync moodle_assessment-uploads/_data s3://BUCKET/assessment-uploads/
+aws s3 sync moodle_identity-profile-pictures/_data s3://BUCKET/profile-pictures/
+```
+
+To go back, swap source and destination, then `chown -R 10001:10001` the copied files (the user the services run as).
 
 ---
 
@@ -251,6 +313,7 @@ All endpoints are under `/api` on the gateway; the frontend never sees which ser
 | `/api/admin/students`, `/api/admin/classes`, `/api/classes` | identity | Account and class administration |
 | `/api/users/me` | academic | Profile with enrolled or taught courses |
 | `/api/courses`, `/api/resources`, `/api/assignments`, `/api/teacher/dashboard` | academic | Dashboard, course CRUD, modules, resources, assignments, grading |
+| `/api/admin/teachers` | academic | Courses a teacher teaches |
 | `/api/quizzes`, `/api/teacher/quizzes`, `/api/question-bank` | assessment | Quizzes, attempts, results, question bank |
 | `/api/grades`, `/api/admin/grades`, `/api/calendar` | progress | Grades, gradebook, calendar |
 | `/api/chat`, `/ws` | messaging | Chat history (REST) and live messages (WebSocket) |
@@ -277,7 +340,7 @@ All endpoints are under `/api` on the gateway; the frontend never sees which ser
 
 **Bounded contexts.** Each service owns one area of the domain and its data. They ask each other synchronously only when they need an answer to serve a request (`/internal/**` REST APIs, which the gateway never routes), and otherwise react to each other's events.
 
-**Authentication (phantom token).** The browser keeps an opaque HttpOnly session cookie, set and read only by identity-service. On every other route the gateway exchanges it at identity-service for a 60-second RS256 token carrying the user id, email, roles and class, caches it briefly, and forwards it as a bearer token; the cookie never leaves the gateway. Services validate tokens against identity-service's JWKS. Service-to-service calls use OAuth2 client-credentials tokens from the same issuer. Logging out or an admin change evicts the gateway's cache at once through `identity.session` / `identity.user` events.
+**Authentication (phantom token).** The browser keeps an opaque HttpOnly session cookie, set and read only by identity-service. On every other route the gateway exchanges it at identity-service for a 60-second RS256 token carrying the user id, email, roles and class, caches it briefly, and forwards it as a bearer token; the cookie never leaves the gateway. Services validate tokens against identity-service's JWKS. Service-to-service calls use OAuth2 client-credentials tokens from the same issuer. Logging out or an admin change (email, role, 2FA reset, deletion) evicts the gateway's cache at once through `identity.session` / `identity.user` events.
 
 **Events.** Changes other services must hear about are written to a transactional outbox (Spring Modulith's event publication registry) in the same transaction as the change, then published to Kafka as JSON with a logical `event-type` header, keyed by the id they must stay ordered by. Consumers are idempotent; a record that keeps failing goes to `<topic>.DLT` after retries with backoff.
 
@@ -305,6 +368,7 @@ GitHub Actions workflows are defined in `.github/workflows/`.
 |----------|------|--------------|
 | **`<service>.yml`** (one per service and the gateway) | That folder changes | From the folder: Spotless, unit tests, integration tests (Testcontainers), SpotBugs, and the Docker image builds |
 | **`platform.yml`** | Any service, `deploy/` or `e2e/` changes | Starts the whole stack with Docker Compose and runs the end-to-end suite through the gateway |
+| **`installer.yml`** | PRs that change `deploy/`, the web image or service settings | Installs, updates, rolls back and restores the platform on a clean machine |
 | **`ci.yml`** | Every push & PR | Frontend lint, typecheck and unit tests; branch name convention |
 
 The per-service workflows share one reusable workflow, `service.yml`.
@@ -322,8 +386,9 @@ The per-service workflows share one reusable workflow, `service.yml`.
 
 ### CD (`cd.yml`) — runs on version tags (`v*`)
 
+- Builds every image into the private registry on AWS, then installs and updates them on a clean machine
 - Builds every service's JAR and the frontend dist
-- Creates a GitHub Release with build artifacts
+- Creates a GitHub Release, and offers the version on the portal, from which every school with a license installs it that night ([deploy/INSTALL.md](deploy/INSTALL.md#publishing-a-release))
 
 ---
 

@@ -3,7 +3,7 @@
 Grades and course calendars. Assignment deadlines arrive as events when teachers publish them.
 
 - **Port:** 8085
-- **Database:** `progress` (Flyway migrations in `src/main/resources/db/migration`)
+- **Database:** `progress` (Flyway migrations in `src/main/resources/db/migration`, sample data in `db/samples`)
 - **Owns:** grades, calendar events
 
 ## API
@@ -47,6 +47,7 @@ Environment variables (defaults suit local development):
 |---|---|---|
 | `DB_URL, DB_USERNAME, DB_PASSWORD` |  | Its own MySQL database |
 | `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 | Kafka |
+| `FLYWAY_LOCATIONS` | with samples | `classpath:db/migration` leaves out the sample data; choose it before the first start and keep it |
 | `IDENTITY_URL` | http://localhost:8083 | identity-service: token endpoint, JWKS, directory |
 | `INTERNAL_CLIENT_SECRET` |  | This service's secret at identity-service's token endpoint |
 | `ACADEMIC_URL` | http://localhost:8081 | academic-service |

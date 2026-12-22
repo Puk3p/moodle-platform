@@ -12,6 +12,8 @@ import java.lang.reflect.Parameter;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
+import moodlev2.identity.api.Role;
+import moodlev2.identity.web.admin.dto.ChangeRoleRequest;
 import moodlev2.identity.web.admin.dto.UpdateStudentRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -61,14 +63,25 @@ class AdminRequestValidationTest {
     }
 
     @Test
-    void theEditEndpointValidatesItsBody() {
-        Method update =
+    void aRoleChangeNamesTheRole() {
+        assertThat(invalidFields(new ChangeRoleRequest(Role.TEACHER))).isEmpty();
+        assertThat(invalidFields(new ChangeRoleRequest(null))).containsExactly("role");
+    }
+
+    @Test
+    void theEndpointsValidateTheirBodies() {
+        assertBodyIsValidated("updateStudent");
+        assertBodyIsValidated("changeRole");
+    }
+
+    private static void assertBodyIsValidated(String method) {
+        Method endpoint =
                 Arrays.stream(AdminUsersController.class.getDeclaredMethods())
-                        .filter(m -> m.getName().equals("updateStudent"))
+                        .filter(m -> m.getName().equals(method))
                         .findFirst()
                         .orElseThrow();
         Parameter body =
-                Arrays.stream(update.getParameters())
+                Arrays.stream(endpoint.getParameters())
                         .filter(p -> p.isAnnotationPresent(RequestBody.class))
                         .findFirst()
                         .orElseThrow();

@@ -1,0 +1,24 @@
+{
+  "name": "moodle-portal",
+  "private": true,
+  "type": "module",
+  "description": "Licenses, releases and updates of the schools that run the platform",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "esbuild src/lambda.mjs --bundle --platform=node --target=node24 --format=esm --minify --outfile=dist/index.mjs --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"",
+    "dev": "node src/dev.mjs",
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.1195.0",
+    "@aws-sdk/client-ecr": "3.1195.0",
+    "@aws-sdk/client-s3": "3.1195.0",
+    "@aws-sdk/client-sesv2": "3.1195.0",
+    "@aws-sdk/client-sts": "3.1195.0",
+    "@aws-sdk/lib-dynamodb": "3.1195.0",
+    "@aws-sdk/s3-request-presigner": "3.1195.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

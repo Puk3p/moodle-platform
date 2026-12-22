@@ -29,6 +29,7 @@ import moodlev2.identity.infrastructure.persistence.ProfilePictureRepository;
 import moodlev2.identity.infrastructure.persistence.SpringDataUserRepository;
 import moodlev2.identity.infrastructure.persistence.entity.ProfilePictureEntity;
 import moodlev2.identity.infrastructure.persistence.entity.UserEntity;
+import moodlev2.identity.infrastructure.storage.LocalProfilePictureStorage;
 import moodlev2.identity.infrastructure.storage.ProfilePictureStorage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +40,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 @ExtendWith(MockitoExtension.class)
@@ -69,8 +69,7 @@ class ProfilePictureServiceTest {
 
     @BeforeEach
     void setUp() {
-        storage = new ProfilePictureStorage(dir.toString());
-        ReflectionTestUtils.invokeMethod(storage, "init");
+        storage = new LocalProfilePictureStorage(dir.toString());
         service =
                 new ProfilePictureService(
                         pictures, users, storage, RETENTION, Clock.fixed(NOW, ZoneOffset.UTC));

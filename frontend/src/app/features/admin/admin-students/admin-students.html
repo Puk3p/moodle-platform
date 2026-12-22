@@ -7,13 +7,13 @@
       </button>
       <nav class="breadcrumbs">
         <span class="sep">/</span>
-        <span class="current">Students & Enrollments</span>
+        <span class="current">Students & Teachers</span>
       </nav>
     </div>
 
     <div class="title-block">
-      <h1>Students Management</h1>
-      <p>View and manage all student enrollments and security settings.</p>
+      <h1>Students & Teachers</h1>
+      <p>View and manage all accounts, their roles, classes and security settings.</p>
     </div>
   </div>
 
@@ -32,6 +32,15 @@
                 <option value="Unassigned">Unassigned</option>
             </select>
         </div>
+
+        <div class="select-wrapper">
+            <fa-icon [icon]="faFilter" class="select-icon"></fa-icon>
+            <select [(ngModel)]="selectedRoleFilter" (change)="filterData()" aria-label="Role">
+                <option>All Roles</option>
+                <option value="STUDENT">Students</option>
+                <option value="TEACHER">Teachers</option>
+            </select>
+        </div>
     </div>
 
     <button class="btn-add" (click)="openClassModal()">
@@ -44,9 +53,9 @@
       <table>
         <thead>
           <tr>
-            <th>Student Name</th>
+            <th>Name</th>
             <th>Email Address</th>
-            <th>Class / Group</th>
+            <th>Role / Class</th>
             <th>2FA Status</th>
             <th class="text-right">Actions</th>
           </tr>
@@ -63,7 +72,9 @@
             </td>
             <td class="email-col">{{ s.email }}</td>
             <td>
-              <span class="badge-class" [class.unassigned]="!s.className || s.className === '-'">
+              <!-- A teacher has no class, so the role takes its place. -->
+              <span *ngIf="s.role === 'TEACHER'" class="badge-class">Teacher</span>
+              <span *ngIf="s.role === 'STUDENT'" class="badge-class" [class.unassigned]="!s.className || s.className === '-'">
                 {{ s.className || 'Unassigned' }}
               </span>
             </td>
@@ -79,6 +90,14 @@
                   <fa-icon [icon]="faPen"></fa-icon>
                 </button>
                 
+                <button class="btn-icon edit" *ngIf="s.role === 'STUDENT'" (click)="makeTeacher(s)" title="Make teacher">
+                  <fa-icon [icon]="faChalkboardUser"></fa-icon>
+                </button>
+
+                <button class="btn-icon edit" *ngIf="s.role === 'TEACHER'" (click)="makeStudent(s)" title="Make student">
+                  <fa-icon [icon]="faUserGraduate"></fa-icon>
+                </button>
+
                 <button class="btn-icon warn" *ngIf="s.twoFaEnabled" (click)="disable2Fa(s)" title="Disable 2FA">
                   <fa-icon [icon]="faUnlock"></fa-icon>
                 </button>
@@ -92,7 +111,7 @@
 
           <tr *ngIf="filteredStudents.length === 0 && !isLoading">
             <td colspan="5" class="empty-state">
-              No students found matching your filters.
+              No accounts found matching your filters.
             </td>
           </tr>
         </tbody>
@@ -100,7 +119,7 @@
     </div>
 
     <div class="table-footer">
-      <p>Showing <span class="bold">{{ filteredStudents.length }}</span> students</p>
+      <p>Showing <span class="bold">{{ filteredStudents.length }}</span> accounts</p>
     </div>
   </div>
 
@@ -109,7 +128,7 @@
 <div class="modal-overlay" *ngIf="isModalOpen">
   <div class="modal-content">
     <div class="modal-header">
-        <h2>Edit Student</h2>
+        <h2>Edit {{ roleName(editingStudent) }}</h2>
         <p>Update details for {{ editingStudent?.firstName }}</p>
     </div>
     
@@ -129,7 +148,7 @@
             <input type="email" [(ngModel)]="editForm.email">
         </div>
 
-        <div class="form-group">
+        <div class="form-group" *ngIf="editingStudent?.role === 'STUDENT'">
             <label>Assign Class</label>
             <div class="select-simple">
                 <select [(ngModel)]="editForm.classId">

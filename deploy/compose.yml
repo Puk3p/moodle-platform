@@ -17,6 +17,21 @@ x-java: &java
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     JAVA_OPTS: -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError
 
+# Where uploads and profile pictures are kept: in the volumes below (local, the default, no account
+# needed) or in an S3 bucket (s3). See "With or without AWS" in the README.
+x-storage: &storage-env
+  STORAGE_TYPE: ${STORAGE_TYPE:-local}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_REGION: ${S3_REGION:-}
+  S3_ENDPOINT: ${S3_ENDPOINT:-}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+
+# The sample accounts and courses, for development. An installation for real use starts without them:
+# FLYWAY_LOCATIONS=classpath:db/migration, set before its first start and never changed.
+x-migrations: &migrations-env
+  FLYWAY_LOCATIONS: ${FLYWAY_LOCATIONS:-classpath:db/migration,classpath:db/samples}
+
 services:
   mysql:
     image: mysql:8.0
@@ -91,7 +106,7 @@ services:
     build: ../services/identity-service
     image: ${IMAGE_PREFIX:-moodle}/identity-service:${IMAGE_TAG:-dev}
     environment:
-      <<: *java-env
+      <<: [*java-env, *storage-env, *migrations-env]
       DB_URL: jdbc:mysql://mysql:3306/identity
       DB_USERNAME: identity
       DB_PASSWORD: ${IDENTITY_DB_PASSWORD:-identity-dev}
@@ -103,6 +118,9 @@ services:
       INTERNAL_CLIENT_PROGRESS_SECRET: ${INTERNAL_CLIENT_PROGRESS_SECRET:-progress-dev-secret}
       INTERNAL_JWT_PRIVATE_KEY: ${INTERNAL_JWT_PRIVATE_KEY:-}
       INTERNAL_JWT_PUBLIC_KEY: ${INTERNAL_JWT_PUBLIC_KEY:-}
+      # An administrator to create while there is none (an installation without the samples).
+      FIRST_ADMIN_EMAIL: ${FIRST_ADMIN_EMAIL:-}
+      FIRST_ADMIN_PASSWORD: ${FIRST_ADMIN_PASSWORD:-}
       # Plain HTTP locally: no Secure/__Host- cookies. true behind HTTPS.
       APP_SESSION_COOKIE_SECURE: ${APP_SESSION_COOKIE_SECURE:-false}
       # Addresses Tomcat accepts as proxies when reading X-Forwarded-For (sign-in rate limits and
@@ -139,7 +157,7 @@ services:
     build: ../services/academic-service
     image: ${IMAGE_PREFIX:-moodle}/academic-service:${IMAGE_TAG:-dev}
     environment:
-      <<: *java-env
+      <<: [*java-env, *storage-env, *migrations-env]
       DB_URL: jdbc:mysql://mysql:3306/academic
       DB_USERNAME: academic
       DB_PASSWORD: ${ACADEMIC_DB_PASSWORD:-academic-dev}
@@ -190,7 +208,7 @@ services:
     build: ../services/assessment-service
     image: ${IMAGE_PREFIX:-moodle}/assessment-service:${IMAGE_TAG:-dev}
     environment:
-      <<: *java-env
+      <<: [*java-env, *storage-env, *migrations-env]
       DB_URL: jdbc:mysql://mysql:3306/assessment
       DB_USERNAME: assessment
       DB_PASSWORD: ${ASSESSMENT_DB_PASSWORD:-assessment-dev}
@@ -215,7 +233,7 @@ services:
     build: ../services/progress-service
     image: ${IMAGE_PREFIX:-moodle}/progress-service:${IMAGE_TAG:-dev}
     environment:
-      <<: *java-env
+      <<: [*java-env, *migrations-env]
       DB_URL: jdbc:mysql://mysql:3306/progress
       DB_USERNAME: progress
       DB_PASSWORD: ${PROGRESS_DB_PASSWORD:-progress-dev}
@@ -270,9 +288,35 @@ services:
       retries: 60
       start_period: 15s
 
+  # The site and HTTPS, for a server without a web server of its own: only with --profile web, as
+  # the installer runs it (deploy/INSTALL.md). See frontend/Caddyfile for the two settings.
+  web:
+    profiles: [web]
+    restart: unless-stopped
+    build: ../frontend
+    image: ${IMAGE_PREFIX:-moodle}/web:${IMAGE_TAG:-dev}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      SITE_TLS: ${SITE_TLS:-internal}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - web-certificates:/data
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
 volumes:
   assessment-uploads:
   identity-profile-pictures:
   mysql-data:
   kafka-data:
   academic-uploads:
+  web-certificates:

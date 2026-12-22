@@ -3,12 +3,12 @@ import { CommonModule, Location } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { FontAwesomeModule } from '@fortawesome/angular-fontawesome';
 import { 
-  faSearch, faPen, faTrash, faShieldHalved, faUnlock, faUserGraduate,
+  faSearch, faPen, faTrash, faShieldHalved, faUnlock, faUserGraduate, faChalkboardUser,
   faFilter, faPlus, faEye, faChevronLeft, faChevronRight, faEllipsisVertical
 } from '@fortawesome/free-solid-svg-icons';
 import { AdminService } from '../../../core/services/admin.service';
 import { QuizzesService } from '../../../core/services/quizzes.service';
-import { AdminStudent } from '../../../core/models/admin-student.model';
+import { AdminStudent, ManagedRole, TaughtCourse } from '../../../core/models/admin-student.model';
 
 @Component({
   selector: 'app-admin-students',
@@ -25,6 +25,7 @@ export class AdminStudentsComponent implements OnInit {
   
   faSearch = faSearch; faPen = faPen; faTrash = faTrash;
   faShield = faShieldHalved; faUnlock = faUnlock; faUserGraduate = faUserGraduate;
+  faChalkboardUser = faChalkboardUser;
   faFilter = faFilter; faPlus = faPlus; faEye = faEye;
   faChevronLeft = faChevronLeft; faChevronRight = faChevronRight; faEllipsis = faEllipsisVertical;
 
@@ -36,6 +37,7 @@ export class AdminStudentsComponent implements OnInit {
   isLoading = true;
   searchTerm = '';
   selectedClassFilter = 'All Classes';
+  selectedRoleFilter: ManagedRole | 'All Roles' = 'All Roles';
 
   
   isModalOpen = false;
@@ -58,7 +60,7 @@ export class AdminStudentsComponent implements OnInit {
 
   loadData() {
     this.isLoading = true;
-    this.adminService.getAllStudents().subscribe({
+    this.adminService.getStudentsAndTeachers().subscribe({
       next: (data) => {
         this.students = data;
         this.filterData();
@@ -91,8 +93,15 @@ export class AdminStudentsComponent implements OnInit {
                            (s.className && s.className === this.selectedClassFilter) ||
                            (this.selectedClassFilter === 'Unassigned' && !s.className);
 
-      return matchesSearch && matchesClass;
+      const matchesRole = this.selectedRoleFilter === 'All Roles' ||
+                          s.role === this.selectedRoleFilter;
+
+      return matchesSearch && matchesClass && matchesRole;
     });
+  }
+
+  roleName(user: AdminStudent | null): string {
+    return user?.role === 'TEACHER' ? 'Teacher' : 'Student';
   }
 
   
@@ -145,7 +154,8 @@ export class AdminStudentsComponent implements OnInit {
       firstName: student.firstName,
       lastName: student.lastName,
       email: student.email,
-      classId: student.classId
+      // A teacher has no class; one left over from before (a role set in the database) is cleared.
+      classId: student.role === 'TEACHER' ? null : student.classId
     };
     this.isModalOpen = true;
   }
@@ -167,11 +177,59 @@ export class AdminStudentsComponent implements OnInit {
 
     this.adminService.updateStudent(this.editingStudent.id, payload).subscribe({
       next: () => {
-        alert('Student updated successfully');
+        alert('Account updated successfully');
         this.closeModal();
         this.loadData(); 
       },
-      error: () => alert('Failed to update student')
+      error: () => alert('Failed to update account')
+    });
+  }
+
+  makeTeacher(student: AdminStudent) {
+    const leavesClass = student.classId ? ` and will leave class ${student.className}` : '';
+    if (confirm(`Make ${student.firstName} ${student.lastName} a teacher?\n` +
+                `They will be able to manage all courses and quizzes${leavesClass}. ` +
+                `They will have to sign in again.`)) {
+      this.changeRole(student, 'TEACHER');
+    }
+  }
+
+  makeStudent(teacher: AdminStudent) {
+    this.withCoursesOf(teacher, (coursesNote) => {
+      if (confirm(`${coursesNote}Make ${teacher.firstName} ${teacher.lastName} a student?\n` +
+                  `They will lose access to the teacher pages and will have to sign in again.`)) {
+        this.changeRole(teacher, 'STUDENT');
+      }
+    });
+  }
+
+  /**
+   * The server lets a teacher go whatever they teach, so the administrator is told first:
+   * `next` gets the warning to show, empty when no course would lose its teacher.
+   */
+  private withCoursesOf(user: AdminStudent, next: (coursesNote: string) => void) {
+    if (user.role !== 'TEACHER') {
+      next('');
+      return;
+    }
+    this.adminService.getCoursesTaughtBy(user.id).subscribe({
+      next: (courses) => next(this.coursesNote(user, courses)),
+      error: () => alert('Could not check which courses they teach. Nothing was changed; please try again.')
+    });
+  }
+
+  private coursesNote(teacher: AdminStudent, courses: TaughtCourse[]): string {
+    if (courses.length === 0) return '';
+    const codes = courses.map(c => c.code).join(', ');
+    return `${teacher.firstName} ${teacher.lastName} is still the teacher of: ${codes}.\n` +
+           `Other teachers can go on managing these courses, but students will have no teacher to ` +
+           `message there, and a course cannot be given to another teacher yet.\n\n`;
+  }
+
+  private changeRole(user: AdminStudent, role: ManagedRole) {
+    this.adminService.changeRole(user.id, role).subscribe({
+      next: () => this.loadData(),
+      error: (err) => alert(err.error?.error || 'Failed to change the role')
     });
   }
 
@@ -188,15 +246,17 @@ export class AdminStudentsComponent implements OnInit {
   }
 
   deleteStudent(student: AdminStudent) {
-    if (confirm(`Are you sure you want to delete ${student.firstName} ${student.lastName}? This cannot be undone.`)) {
-      this.adminService.deleteStudent(student.id).subscribe({
-        next: () => {
-          this.students = this.students.filter(s => s.id !== student.id);
-          this.filterData();
-        },
-        error: () => alert('Failed to delete student')
-      });
-    }
+    this.withCoursesOf(student, (coursesNote) => {
+      if (confirm(`${coursesNote}Are you sure you want to delete ${student.firstName} ${student.lastName}? This cannot be undone.`)) {
+        this.adminService.deleteStudent(student.id).subscribe({
+          next: () => {
+            this.students = this.students.filter(s => s.id !== student.id);
+            this.filterData();
+          },
+          error: () => alert('Failed to delete account')
+        });
+      }
+    });
   }
 
   goBack() {

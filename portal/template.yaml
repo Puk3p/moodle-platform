@@ -1,0 +1,371 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::LanguageExtensions
+Description: >-
+  The schools' portal: licenses, releases and updates of the platform. Nothing here runs all the time:
+  a Lambda function behind an HTTP API, a DynamoDB table, a private bucket and private image
+  repositories. See portal/README.md.
+
+Parameters:
+  Domain:
+    Type: String
+    Description: The portal's address, such as portal.example.org. Schools' servers keep it, so it must not change.
+    AllowedPattern: ^[a-z0-9-]+(\.[a-z0-9-]+)+$
+  CertificateArn:
+    Type: String
+    Description: An issued ACM certificate for Domain, in this region.
+    AllowedPattern: ^arn:aws:acm:.+$
+  MailDomain:
+    Type: String
+    Description: The domain that emails are sent from (portal@MailDomain).
+    AllowedPattern: ^[a-z0-9-]+(\.[a-z0-9-]+)+$
+  Admins:
+    Type: String
+    Description: The owners' emails, separated by commas. They see and change every school.
+    AllowedPattern: ^[^\s@,]+@[^\s@,]+(,[^\s@,]+@[^\s@,]+)*$
+  AlarmEmail:
+    Type: String
+    Description: Who is told when the portal itself fails (AWS asks this address to confirm).
+    AllowedPattern: ^[^\s@,]+@[^\s@,]+$
+  CodeBucket:
+    Type: String
+    Description: The bucket with the portal's code (portal/deploy.sh fills it in).
+  CodeKey:
+    Type: String
+    Description: The code in that bucket.
+  Repository:
+    Type: String
+    Default: Puk3p/moodle-platform
+    Description: The GitHub repository whose version tags may publish releases.
+  GitHubProvider:
+    Type: String
+    Default: ""
+    Description: The ARN of the account's GitHub OIDC provider, if it already has one. Empty creates it.
+
+Conditions:
+  CreateGitHubProvider: !Equals [!Ref GitHubProvider, ""]
+
+Resources:
+  # --- What is kept -----------------------------------------------------------------------------
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: expires, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: true
+
+  Releases:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  ReleasesPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Releases
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyEncryptedConnections
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Releases.Arn, !Sub "${Releases.Arn}/*"]
+            Condition: { Bool: { aws:SecureTransport: "false" } }
+
+  # The images. A version's images are never replaced: a release that went wrong gets a new number.
+  # Only the last ones are kept; servers have the images they run.
+  Fn::ForEach::Images:
+    - Service
+    - [identity-service, academic-service, assessment-service, progress-service, messaging-service, gateway, web]
+    - Images&{Service}:
+        Type: AWS::ECR::Repository
+        DeletionPolicy: RetainExceptOnCreate
+        UpdateReplacePolicy: Retain
+        Properties:
+          RepositoryName: !Sub "moodle/${Service}"
+          ImageTagMutability: IMMUTABLE
+          ImageScanningConfiguration: { ScanOnPush: true }
+          LifecyclePolicy:
+            LifecyclePolicyText: >-
+              {"rules": [{"rulePriority": 1, "description": "Keep the last 8", "action": {"type": "expire"},
+              "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 8}}]}
+
+  # --- The portal -------------------------------------------------------------------------------
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: The schools' portal
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      Handler: index.handler
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      MemorySize: 512
+      Timeout: 20
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig: { LogGroup: !Ref Logs }
+      Environment:
+        Variables:
+          TABLE: !Ref Table
+          BUCKET: !Ref Releases
+          PULL_ROLE: !GetAtt PullRole.Arn
+          PORTAL_URL: !Sub "https://${Domain}"
+          ADMINS: !Ref Admins
+          MAIL_FROM: !Sub "Portalul scolilor <portal@${MailDomain}>"
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 90
+
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: portal
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt Table.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Releases.Arn}/releases/*"
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*"
+                Condition: { StringEquals: { ses:FromAddress: !Sub "portal@${MailDomain}" } }
+
+  # What a school's server can do with the registry password it is given: pull these images.
+  PullRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { AWS: !GetAtt FunctionRole.Arn }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: pull
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: ecr:GetAuthorizationToken, Resource: "*" }
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/moodle/*"
+
+  AssumePullRole:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      RoleName: !Ref FunctionRole
+      PolicyName: assume-pull-role
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Action: sts:AssumeRole, Resource: !GetAtt PullRole.Arn }
+
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${AWS::StackName}"
+      ProtocolType: HTTP
+      # Only at its own address, which is what the forms are checked against.
+      DisableExecuteApiEndpoint: true
+
+  Integration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Function.Arn
+      PayloadFormatVersion: "2.0"
+
+  Route:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: $default
+      Target: !Sub "integrations/${Integration}"
+
+  # The limit is also what keeps the bill small if someone floods the portal.
+  Stage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings: { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 }
+
+  ApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*"
+
+  DomainName:
+    Type: AWS::ApiGatewayV2::DomainName
+    Properties:
+      DomainName: !Ref Domain
+      DomainNameConfigurations:
+        - { CertificateArn: !Ref CertificateArn, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2 }
+
+  Mapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Properties:
+      ApiId: !Ref Api
+      DomainName: !Ref DomainName
+      Stage: !Ref Stage
+
+  MailIdentity:
+    Type: AWS::SES::EmailIdentity
+    Properties:
+      EmailIdentity: !Ref MailDomain
+
+  # --- Every morning: tell the owners what is wrong ---------------------------------------------
+
+  EveryMorning:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: Tells the owners about the schools that need attention
+      ScheduleExpression: cron(0 8 * * ? *)
+      ScheduleExpressionTimezone: Europe/Bucharest
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        Input: '{"job": "tell-owners"}'
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { aws:SourceAccount: !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: lambda:InvokeFunction, Resource: !GetAtt Function.Arn }
+
+  # If the morning message itself fails, nothing in the portal can say so.
+  Alarms:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - { Protocol: email, Endpoint: !Ref AlarmEmail }
+
+  FunctionFails:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The schools' portal failed; its log says why
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref Function }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alarms]
+
+  # --- Publishing releases, from GitHub Actions -------------------------------------------------
+
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateGitHubProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # Only a workflow started by a version tag of the repository, without any stored key.
+  ReleaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !If [CreateGitHubProvider, !Ref GitHub, !Ref GitHubProvider] }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals: { "token.actions.githubusercontent.com:aud": sts.amazonaws.com }
+              StringLike: { "token.actions.githubusercontent.com:sub": !Sub "repo:${Repository}:ref:refs/tags/v*" }
+      Policies:
+        - PolicyName: publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: ecr:GetAuthorizationToken, Resource: "*" }
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/moodle/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${Releases.Arn}/releases/*"
+              # The list of releases, and nothing else in the table.
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt Table.Arn
+                Condition: { "ForAllValues:StringEquals": { dynamodb:LeadingKeys: [RELEASE] } }
+
+Outputs:
+  PortalDnsTarget:
+    Description: Add a CNAME record from Domain to this
+    Value: !GetAtt DomainName.RegionalDomainName
+  MailDnsRecord1:
+    Description: Add these three CNAME records (name -> value), for the emails
+    Value: !Sub "${MailIdentity.DkimDNSTokenName1} -> ${MailIdentity.DkimDNSTokenValue1}"
+  MailDnsRecord2:
+    Value: !Sub "${MailIdentity.DkimDNSTokenName2} -> ${MailIdentity.DkimDNSTokenValue2}"
+  MailDnsRecord3:
+    Value: !Sub "${MailIdentity.DkimDNSTokenName3} -> ${MailIdentity.DkimDNSTokenValue3}"
+  ReleaseRole:
+    Description: GitHub repository variable RELEASE_ROLE
+    Value: !GetAtt ReleaseRole.Arn
+  ReleaseBucket:
+    Description: GitHub repository variable RELEASE_BUCKET
+    Value: !Ref Releases
+  ReleaseTable:
+    Description: GitHub repository variable RELEASE_TABLE
+    Value: !Ref Table

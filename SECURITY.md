@@ -28,9 +28,11 @@ deploying MoodleV2 for a real school (target scale: ~300 users).
    invalidate an exposed password. It also remains in git history; consider history rewriting
    (e.g. `git filter-repo`) if the repository is or was public.
 2. **Do not keep the seeded accounts in production.** identity-service's
-   `V2__Seed_Initial_Users.sql` creates `admin@test.com` / `teacher@test.com` /
-   `student@test.com` with a shared, known bcrypt hash. Remove them (or change their passwords)
-   and create the first admin account through a controlled path.
+   `db/samples/V2__Seed_Initial_Users.sql` creates `admin@test.com` / `teacher@test.com` /
+   `student@test.com` with a shared, known bcrypt hash. The installer ([deploy/INSTALL.md](deploy/INSTALL.md))
+   leaves them out (`FLYWAY_LOCATIONS=classpath:db/migration`) and creates one administrator of the
+   installation's own (`FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD`). An installation that already has
+   them must remove them, or change their passwords.
 3. **Set strong secrets** for `JWT_SECRET`, the databases, the internal clients
    (`INTERNAL_CLIENT_*_SECRET`), OAuth and mail via environment variables (see
    `deploy/.env.example`). Never commit `.env`. Unless `INTERNAL_JWT_PRIVATE_KEY` is set,

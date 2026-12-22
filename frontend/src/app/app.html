@@ -39,6 +39,16 @@
         </a>
       </div>
 
+      <div *ngIf="authService.hasRole('ADMIN')" class="mobile-teacher-section">
+        <p class="mobile-section-title">Admin Tools</p>
+        <a mat-list-item routerLink="/gradebook" (click)="sidenav.close()">
+          <i class="fa-solid fa-clipboard-list menu-icon"></i> <span>Gradebook (Admin)</span>
+        </a>
+        <a mat-list-item routerLink="/students" (click)="sidenav.close()">
+          <i class="fa-solid fa-users menu-icon"></i> <span>Students / Teachers</span>
+        </a>
+      </div>
+
       <a mat-list-item (click)="logout(); sidenav.close()" class="logout-item">
         <i class="fa-solid fa-right-from-bracket menu-icon"></i> <span class="menu-text">Log Out</span>
       </a>
@@ -117,11 +127,15 @@
               <a routerLink="/create-announcement" routerLinkActive="active" class="sidebar-link">
                 <i class="fa-solid fa-bullhorn"></i> <span>Create Announcement</span>
               </a>
-              <a *ngIf="authService.hasRole('ADMIN')" routerLink="/gradebook" routerLinkActive="active" class="sidebar-link">
+            </div>
+
+            <div class="nav-section" *ngIf="authService.hasRole('ADMIN')">
+              <p class="section-title">Admin Tools</p>
+              <a routerLink="/gradebook" routerLinkActive="active" class="sidebar-link">
                 <i class="fa-solid fa-clipboard-list"></i> <span>Gradebook (Admin)</span>
               </a>
-              <a *ngIf="authService.hasRole('ADMIN')" routerLink="/students" routerLinkActive="active" class="sidebar-link">
-                <i class="fa-solid fa-users"></i> <span>Students / Enrollments</span>
+              <a routerLink="/students" routerLinkActive="active" class="sidebar-link">
+                <i class="fa-solid fa-users"></i> <span>Students / Teachers</span>
               </a>
             </div>
           </nav>

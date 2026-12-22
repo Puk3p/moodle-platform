@@ -51,6 +51,28 @@ class InternalApiIT extends IntegrationTestBase {
     }
 
     @Test
+    void onlyAdminsSeeWhichCoursesATeacherWouldLeave() {
+        TestUser teacher = teacher();
+        Course course = createCourse(teacher, createClass());
+        String taught = "/api/admin/teachers/" + teacher.id() + "/courses";
+
+        JsonNode courses = admin().api().get(taught).expect(200).json();
+        assertThat(courses).hasSize(1);
+        assertThat(courses.get(0).get("code").asText()).isEqualTo(course.code());
+        assertThat(
+                        admin().api()
+                                .get("/api/admin/teachers/" + teacher().id() + "/courses")
+                                .expect(200)
+                                .json())
+                .isEmpty();
+
+        teacher.api().get(taught).expect(403);
+        student().api().get(taught).expect(403);
+        withToken(IDENTITY.serviceToken()).get(taught).expect(403);
+        anonymous().get(taught).expect(401);
+    }
+
+    @Test
     void theProfileCombinesTheAccountWithCourses() {
         TestUser teacher = teacher();
         TestUser student = student();

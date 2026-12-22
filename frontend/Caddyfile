@@ -1,0 +1,67 @@
+# The site on one address: the SPA from /srv, everything else to the gateway. Caddy gets and renews
+# the certificate by itself, and sends http:// to https://.
+#
+# SITE_ADDRESS  the domain, or the server's address in the local network
+# SITE_TLS      an email address: a public certificate from Let's Encrypt (the domain must point
+#               here, and ports 80 and 443 be reachable from the internet)
+#               "internal": a certificate from this server's own authority, which browsers warn
+#               about until it is installed on them (`moodle certificate`)
+{
+	# Browsers do not say which site they want when its address is an IP.
+	default_sni {$SITE_ADDRESS:localhost}
+	# HTTP/3 would need a UDP port published too.
+	servers {
+		protocols h1 h2
+	}
+}
+
+(site) {
+	encode zstd gzip
+
+	# Caddy replaces any X-Forwarded-For a client sends, so the gateway can trust it.
+	@api path /api/* /ws /ws/* /oauth2/* /login/oauth2/*
+	handle @api {
+		reverse_proxy gateway:8080
+	}
+
+	handle {
+		root * /srv
+		header {
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy strict-origin-when-cross-origin
+			Strict-Transport-Security max-age=31536000
+			-Server
+		}
+
+		# The build names its scripts and styles after their content, so they never change. The
+		# page that lists them must always be fresh, or it would ask for the last version's.
+		@bundle path_regexp -[A-Z0-9]{8}\.(js|css)$
+		header @bundle Cache-Control "public, max-age=31536000, immutable"
+		header ?Cache-Control "no-cache"
+
+		# A missing script must be a 404: the page in its place would not run.
+		@missing {
+			path *.js *.css *.map
+			not file
+		}
+		handle @missing {
+			error 404
+		}
+		handle {
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}
+
+{$SITE_ADDRESS:localhost} {
+	tls {$SITE_TLS:internal}
+	import site
+}
+
+# The same site inside the container only, for its health check: whether it works must not depend on
+# the certificate.
+http://:8080 {
+	import site
+}

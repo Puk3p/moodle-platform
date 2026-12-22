@@ -1,7 +1,9 @@
 package moodlev2.identity.application.admin;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import moodlev2.identity.api.Role;
 import moodlev2.identity.api.UserDeletedEvent;
@@ -29,22 +31,28 @@ public class AdminUsersService {
     private final ApplicationEventPublisher events;
     private final SessionService sessionService;
 
+    /** Every account this screen can change: students and teachers, never administrators. */
     @Transactional(readOnly = true)
-    public List<AdminStudentDto> getAllStudents() {
+    public List<AdminStudentDto> getStudentsAndTeachers() {
         return userRepository.findAll().stream()
-                .filter(u -> u.getRoles().contains(Role.STUDENT))
+                .filter(u -> !u.getRoles().contains(Role.ADMIN))
+                .filter(u -> isTeacher(u) || u.getRoles().contains(Role.STUDENT))
                 .map(this::mapToDto)
                 .toList();
     }
 
     /**
-     * Edits a user's name, email and class. A new email must be free; when it changes, other
-     * modules that refer to the user by email follow it (see {@link UserEmailChangedEvent}) and
-     * every session is signed out, since open sessions and sockets still carry the old address.
+     * Edits a user's name, email and class (students only). A new email must be free; when it
+     * changes, other modules that refer to the user by email follow it (see {@link
+     * UserEmailChangedEvent}) and every session is signed out, since open sessions and sockets
+     * still carry the old address.
      */
     @Transactional
     public void updateStudent(Long id, UpdateStudentRequest request, String actorEmail) {
         UserEntity user = findManageable(id, actorEmail);
+        if (request.classId() != null && isTeacher(user)) {
+            throw new IllegalArgumentException("Only students can be placed in a class.");
+        }
 
         String oldEmail = user.getEmail();
         String newEmail = normalizeEmail(request.email());
@@ -78,6 +86,36 @@ public class AdminUsersService {
             events.publishEvent(new UserEmailChangedEvent(user.getId(), oldEmail, newEmail));
             sessionService.revokeAll(user.getId());
         }
+    }
+
+    /**
+     * Makes a student a teacher, or a teacher a student again. The user holds exactly that role
+     * afterwards; administrators are never made here.
+     *
+     * <p>A new teacher leaves their class, since everyone in a class counts as a student of its
+     * courses. Every session is signed out: that also evicts the gateway's cached tokens and closes
+     * open sockets, so the old role ends at once, and the next sign-in loads the new role's pages.
+     *
+     * <p>The courses of a former teacher stay theirs in academic-service, which other teachers can
+     * go on managing. This service knows nothing about courses; the admin page looks them up and
+     * warns first.
+     */
+    @Transactional
+    public void changeRole(Long id, Role role, String actorEmail) {
+        if (role != Role.TEACHER && role != Role.STUDENT) {
+            throw new IllegalArgumentException("The role must be TEACHER or STUDENT.");
+        }
+        UserEntity user = findManageable(id, actorEmail);
+        if (Set.of(role).equals(user.getRoles())) {
+            return;
+        }
+
+        user.setRoles(new HashSet<>(Set.of(role)));
+        if (role == Role.TEACHER) {
+            user.setClazz(null);
+        }
+        userRepository.save(user);
+        sessionService.revokeAll(user.getId());
     }
 
     /**
@@ -130,6 +168,11 @@ public class AdminUsersService {
         return user;
     }
 
+    /** As everywhere else, a user holding TEACHER counts as a teacher even if also a student. */
+    private static boolean isTeacher(UserEntity user) {
+        return user.getRoles().contains(Role.TEACHER);
+    }
+
     private static String normalizeEmail(String email) {
         return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
     }
@@ -145,6 +188,7 @@ public class AdminUsersService {
                 user.getEmail(),
                 className,
                 classId,
-                user.isTwoFaEnabled());
+                user.isTwoFaEnabled(),
+                isTeacher(user) ? Role.TEACHER : Role.STUDENT);
     }
 }

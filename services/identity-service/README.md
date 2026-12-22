@@ -3,7 +3,7 @@
 Accounts, classes, sign-in (password, 2FA, Google and Facebook) and browser sessions. It is the only service that reads the session cookie, and it issues the tokens every other service trusts: client-credentials tokens for services, and the short user tokens the gateway swaps the cookie for.
 
 - **Port:** 8083
-- **Database:** `identity` (Flyway migrations in `src/main/resources/db/migration`)
+- **Database:** `identity` (Flyway migrations in `src/main/resources/db/migration`, sample data in `db/samples`)
 - **Owns:** users, roles, classes, sessions, password reset tokens, profile pictures
 
 ## API
@@ -15,7 +15,8 @@ Through the gateway (user token, CSRF checked there):
 | `/api/auth/**` | Register, login, logout, current session, forgot/reset password, 2FA |
 | `/oauth2/**, /login/oauth2/**` | Google and Facebook sign-in |
 | `/api/users/** (not /me)` | Change password, sessions, profile picture, teachers list |
-| `/api/admin/students/**, /api/admin/classes/**, /api/classes/**` | Account and class administration |
+| `/api/admin/students/**, /api/admin/classes/**, /api/classes/**` | Account (students and teachers) and class administration |
+| `PUT /api/admin/students/{id}/role` | Make a user a `TEACHER` or a `STUDENT`; signs them out, and a new teacher leaves their class |
 
 The gateway passes these through untouched: this service sets and reads the session and XSRF cookies itself.
 
@@ -51,9 +52,12 @@ Environment variables (defaults suit local development):
 | `APP_SESSION_COOKIE_SECURE` | true | `false` only for plain-HTTP local development |
 | `SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES` | private networks | Proxies trusted for X-Forwarded-For (rate limits and session records use the client address) |
 | `APP_FRONTEND_URL, OAUTH_BASE_URL` | localhost | Redirects after OAuth, links in reset mail |
+| `FLYWAY_LOCATIONS` | with samples | `classpath:db/migration` leaves out the sample accounts and data; choose it before the first start and keep it |
+| `FIRST_ADMIN_EMAIL, FIRST_ADMIN_PASSWORD` |  | An administrator to create while there is none |
 | `GOOGLE_CLIENT_ID/SECRET, FACEBOOK_CLIENT_ID/SECRET` |  | OAuth2 sign-in |
 | `MAIL_USERNAME, MAIL_PASSWORD` |  | SMTP for password reset mail |
-| `PROFILE_PICTURES_DIR` | profile-pictures | Where pictures are stored |
+| `STORAGE_TYPE` | local | `local`: profile pictures on disk; `s3`: in an S3 bucket (`S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) |
+| `PROFILE_PICTURES_DIR` | profile-pictures | Where, with `local` |
 | `PORT` | 8083 |  |
 
 ## Build, test, run

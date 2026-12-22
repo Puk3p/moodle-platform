@@ -22,7 +22,8 @@ class QuizQuestionImagesMigrationIT {
             FluentConfiguration flyway =
                     Flyway.configure()
                             .dataSource(
-                                    mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
+                                    mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword())
+                            .locations("classpath:db/migration", "classpath:db/samples");
             flyway.target("2").load().migrate();
 
             try (Connection c =
