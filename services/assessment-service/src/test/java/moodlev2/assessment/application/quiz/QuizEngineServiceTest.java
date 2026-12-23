@@ -32,6 +32,8 @@ import moodlev2.assessment.infrastructure.persistence.entity.QuizOptionEntity;
 import moodlev2.assessment.infrastructure.persistence.entity.QuizQuestionEntity;
 import moodlev2.assessment.shared.NotFoundException;
 import moodlev2.assessment.support.FakeDirectory;
+import moodlev2.assessment.web.quiz.dto.OptionReviewDto;
+import moodlev2.assessment.web.quiz.dto.QuestionReviewDto;
 import moodlev2.assessment.web.quiz.dto.QuizAttemptListDto;
 import moodlev2.assessment.web.quiz.dto.QuizResultDto;
 import moodlev2.assessment.web.quiz.dto.QuizSubmissionDto;
@@ -132,6 +134,40 @@ class QuizEngineServiceTest {
         return q;
     }
 
+    /** Two-point multiple-choice question 13: options 131 and 133 are correct, 132 and 134 not. */
+    private static QuizQuestionEntity multiChoice(QuizEntity quiz) {
+        QuizQuestionEntity q = new QuizQuestionEntity();
+        q.setId(13L);
+        q.setQuiz(quiz);
+        q.setText("Q13");
+        q.setType("MULTI_CHOICE");
+        q.setPoints(2);
+        q.addOption(option(131L, true, 1));
+        q.addOption(option(132L, false, 2));
+        q.addOption(option(133L, true, 3));
+        q.addOption(option(134L, false, 4));
+        return q;
+    }
+
+    /**
+     * Drag-and-drop question 14 as the editor's template builds it: items #1 (141) and #2 (142)
+     * fill {{1}} and {{2}}, #3 and #4 are distractors. Options are added out of order, the way quiz
+     * questions get their ids, so only sortOrder says which is which.
+     */
+    private static QuizQuestionEntity dragDrop(QuizEntity quiz) {
+        QuizQuestionEntity q = new QuizQuestionEntity();
+        q.setId(14L);
+        q.setQuiz(quiz);
+        q.setText("The capital of France is {{1}} and the capital of Spain is {{2}}.");
+        q.setType("DRAG_DROP");
+        q.setPoints(1);
+        q.addOption(option(143L, false, 3));
+        q.addOption(option(141L, true, 1));
+        q.addOption(option(144L, false, 4));
+        q.addOption(option(142L, true, 2));
+        return q;
+    }
+
     private static QuizOptionEntity option(long id, boolean correct, int sortOrder) {
         QuizOptionEntity o = new QuizOptionEntity();
         o.setId(id);
@@ -153,6 +189,11 @@ class QuizEngineServiceTest {
 
     private static AnswerDto choose(long questionId, long optionId) {
         return new AnswerDto(questionId, optionId, null, null);
+    }
+
+    /** Option ids in the order the page sends them: click order, or blank order for drag-drop. */
+    private static AnswerDto ordered(long questionId, Long... optionIds) {
+        return new AnswerDto(questionId, null, null, List.of(optionIds));
     }
 
     private static HttpStatus statusOf(Throwable t) {
@@ -248,6 +289,106 @@ class QuizEngineServiceTest {
                     service.submitAttempt(
                             new QuizSubmissionDto(500L, List.of(choose(11L, 121L))),
                             student.email());
+
+            assertThat(result.score()).isEqualByComparingTo("0");
+        }
+
+        // ── multiple choice ──
+
+        private QuizResultDto submitMultiChoice(AnswerDto answer) {
+            QuizEntity quiz = quiz();
+            quiz.getQuestions().add(multiChoice(quiz));
+            openAttempt(quiz, student);
+            return service.submitAttempt(
+                    new QuizSubmissionDto(500L, List.of(answer)), student.email());
+        }
+
+        @Test
+        void tickingExactlyTheCorrectOptionsScoresFullPoints() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 131L, 133L));
+
+            assertThat(result.score()).isEqualByComparingTo("2");
+        }
+
+        @Test
+        void correctOptionsTickedInAnotherOrderStillScore() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 133L, 131L));
+
+            assertThat(result.score()).isEqualByComparingTo("2");
+        }
+
+        @Test
+        void missingACorrectOptionScoresNothing() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 131L));
+
+            assertThat(result.score()).isEqualByComparingTo("0");
+        }
+
+        @Test
+        void anExtraWrongOptionScoresNothing() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 131L, 133L, 132L));
+
+            assertThat(result.score()).isEqualByComparingTo("0");
+        }
+
+        @Test
+        void tickingEveryOptionScoresNothing() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 131L, 132L, 133L, 134L));
+
+            assertThat(result.score()).isEqualByComparingTo("0");
+        }
+
+        @Test
+        void repeatsAndOptionsOfOtherQuestionsAreIgnored() {
+            QuizResultDto result = submitMultiChoice(ordered(13L, 131L, 133L, 131L, 121L));
+
+            assertThat(result.score()).isEqualByComparingTo("2");
+        }
+
+        @Test
+        void oneCorrectOptionSentAsASingleChoiceScoresNothing() {
+            QuizResultDto result = submitMultiChoice(choose(13L, 131L));
+
+            assertThat(result.score()).isEqualByComparingTo("0");
+        }
+
+        @Test
+        void teacherReviewShowsTheTickedOptions() {
+            submitMultiChoice(ordered(13L, 133L, 131L));
+
+            QuestionReviewDto review =
+                    service.getAttemptReview(500L).questions().stream()
+                            .filter(q -> q.questionId() == 13L)
+                            .findFirst()
+                            .orElseThrow();
+
+            assertThat(review.options())
+                    .filteredOn(OptionReviewDto::isSelected)
+                    .extracting(OptionReviewDto::id)
+                    .containsExactlyInAnyOrder(131L, 133L);
+            assertThat(review.isCorrect()).isTrue();
+        }
+
+        // ── drag and drop ──
+
+        private QuizResultDto submitDragDrop(AnswerDto answer) {
+            QuizEntity quiz = quiz();
+            quiz.getQuestions().add(dragDrop(quiz));
+            openAttempt(quiz, student);
+            return service.submitAttempt(
+                    new QuizSubmissionDto(500L, List.of(answer)), student.email());
+        }
+
+        @Test
+        void dragDropScoresWhenEachBlankHoldsItsItemDespiteDistractors() {
+            QuizResultDto result = submitDragDrop(ordered(14L, 141L, 142L));
+
+            assertThat(result.score()).isEqualByComparingTo("1");
+        }
+
+        @Test
+        void dragDropWithSwappedItemsScoresNothing() {
+            QuizResultDto result = submitDragDrop(ordered(14L, 142L, 141L));
 
             assertThat(result.score()).isEqualByComparingTo("0");
         }

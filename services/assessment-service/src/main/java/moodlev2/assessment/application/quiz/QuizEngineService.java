@@ -9,6 +9,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import moodlev2.assessment.api.QuizAttemptChangedEvent;
@@ -66,6 +68,9 @@ public class QuizEngineService {
 
     private static final DateTimeFormatter WINDOW_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT);
+
+    /** A drag-and-drop blank, {{k}}, as the quiz page finds them. */
+    private static final Pattern BLANK = Pattern.compile("\\{\\{(\\d+)}}");
 
     /** Wrong access passwords per "userId:quizId". In memory: a restart simply clears it. */
     private final SlidingWindowCounter passwordFailures =
@@ -259,7 +264,9 @@ public class QuizEngineService {
 
             BigDecimal questionScore = BigDecimal.ZERO;
 
-            if (ans.selectedOptionId() != null) {
+            if (isMultiChoice(question)) {
+                questionScore = gradeMultiChoice(question, ans, responseEntity);
+            } else if (ans.selectedOptionId() != null) {
                 QuizOptionEntity selectedOption =
                         question.getOptions().stream()
                                 .filter(opt -> opt.getId().equals(ans.selectedOptionId()))
@@ -271,24 +278,9 @@ public class QuizEngineService {
                     questionScore = pointsOf(question);
                 }
             } else if (ans.orderedOptionIds() != null && !ans.orderedOptionIds().isEmpty()) {
-                String orderStr =
-                        ans.orderedOptionIds().stream()
-                                .map(String::valueOf)
-                                .collect(Collectors.joining(","));
-                responseEntity.setTextResponse(orderStr);
+                responseEntity.setTextResponse(joinIds(ans.orderedOptionIds()));
 
-                List<Long> correctOrderIds =
-                        question.getOptions().stream()
-                                .sorted(
-                                        Comparator.comparingInt(
-                                                o ->
-                                                        o.getSortOrder() != null
-                                                                ? o.getSortOrder()
-                                                                : 0))
-                                .map(QuizOptionEntity::getId)
-                                .toList();
-
-                if (ans.orderedOptionIds().equals(correctOrderIds)) {
+                if (ans.orderedOptionIds().equals(dragDropAnswer(question))) {
                     questionScore = pointsOf(question);
                 }
             } else if (ans.textAnswer() != null) {
@@ -347,6 +339,81 @@ public class QuizEngineService {
         return score.multiply(BigDecimal.valueOf(100))
                         .compareTo(maxScore.multiply(BigDecimal.valueOf(threshold)))
                 >= 0;
+    }
+
+    private static boolean isMultiChoice(QuizQuestionEntity question) {
+        return "MULTI_CHOICE".equals(question.getType()) || "MCQ_MULTI".equals(question.getType());
+    }
+
+    /**
+     * Multiple choice scores only when the ticked options are exactly the correct ones. The page
+     * sends them in click order, so order and repeats do not matter and ids of other questions are
+     * dropped. A lone selectedOptionId counts as ticking that one option, so it cannot collect the
+     * points of a question with several correct options.
+     */
+    private static BigDecimal gradeMultiChoice(
+            QuizQuestionEntity question,
+            QuizSubmissionDto.AnswerDto ans,
+            QuizResponseEntity responseEntity) {
+        List<Long> sent =
+                ans.orderedOptionIds() != null && !ans.orderedOptionIds().isEmpty()
+                        ? ans.orderedOptionIds()
+                        : ans.selectedOptionId() != null
+                                ? List.of(ans.selectedOptionId())
+                                : List.of();
+
+        Set<Long> optionIds =
+                question.getOptions().stream()
+                        .map(QuizOptionEntity::getId)
+                        .collect(Collectors.toSet());
+        Set<Long> ticked =
+                sent.stream()
+                        .filter(optionIds::contains)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (ticked.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        // Read back by mapQuestionToReviewDto to show the teacher what was ticked.
+        responseEntity.setTextResponse(joinIds(ticked));
+
+        Set<Long> correct =
+                question.getOptions().stream()
+                        .filter(QuizOptionEntity::isCorrect)
+                        .map(QuizOptionEntity::getId)
+                        .collect(Collectors.toSet());
+        return ticked.equals(correct) ? pointsOf(question) : BigDecimal.ZERO;
+    }
+
+    /**
+     * The option ids a drag-and-drop answer must list, one per blank in reading order: option #k
+     * (by sortOrder) belongs in {{k}}, and options past the blanks are distractors left in the
+     * pool. A text without blanks expects every option in order. A blank naming an option that does
+     * not exist cannot be filled correctly, so nothing matches.
+     */
+    private static List<Long> dragDropAnswer(QuizQuestionEntity question) {
+        List<Long> inOrder =
+                question.getOptions().stream()
+                        .sorted(
+                                Comparator.comparingInt(
+                                        o -> o.getSortOrder() != null ? o.getSortOrder() : 0))
+                        .map(QuizOptionEntity::getId)
+                        .toList();
+
+        List<Long> expected = new ArrayList<>();
+        Matcher blank = BLANK.matcher(question.getText() != null ? question.getText() : "");
+        while (blank.find()) {
+            String digits = blank.group(1);
+            int k = digits.length() > 9 ? 0 : Integer.parseInt(digits);
+            if (k < 1 || k > inOrder.size()) {
+                return List.of();
+            }
+            expected.add(inOrder.get(k - 1));
+        }
+        return expected.isEmpty() ? inOrder : expected;
+    }
+
+    private static String joinIds(Collection<Long> ids) {
+        return ids.stream().map(String::valueOf).collect(Collectors.joining(","));
     }
 
     @Transactional(readOnly = true)
